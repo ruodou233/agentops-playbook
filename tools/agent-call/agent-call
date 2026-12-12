@@ -1,0 +1,1093 @@
+#!/usr/bin/env python3
+"""agent-call —— 本机 Agent 互调入口。
+
+把三个 Agent 的非交互入口收成一个命令：
+  dsh     走 `dsh headless`（DeepSeek 账号登录，不需要 API Key）
+  claude  走 `claude -p`（Claude Code 的 print 模式）
+  codex   走 `codex exec`
+
+用法：
+  agent-call list
+  agent-call dsh    [选项] <任务...>
+  agent-call claude [选项] <任务...>
+  agent-call codex  [选项] <任务...>
+  agent-call dsh sessions [--all]   # 列出桌面版会话（id、标题、目录、是否在跑）
+  agent-call dsh --session <id|标题关键字> [--steer] [--detach] <任务...>
+                                    # 往桌面版里开着的会话发消息，等它这一轮跑完
+  agent-call threads
+  agent-call status [--all|<runId>]
+  agent-call result <runId>        # 等它跑完并输出最终答复
+  agent-call watch  <runId>        # 跟着看它干到哪（边跑边输出）
+  agent-call logs   <runId>        # 看运行日志尾巴
+
+选项：
+  --cwd DIR        在哪个目录执行，默认当前目录
+  --thread NAME    同名线程接着聊（同一目录 + 同一名字 = 同一条会话）
+  --brief FILE     任务书路径：让它完整读取并执行该文件，任务文字可再补充
+  --mode MODE      read-only | workspace-write（默认）| danger-full-access
+  --add-dir DIR    额外允许写入的目录（工作目录下的 .git 在 workspace-write 时自动放行）
+  --timeout SEC    最长运行秒数，默认 1800
+  --detach         后台跑，立刻返回 runId（长任务用这个，别把调用方卡死）
+  --open           派出去后自动开一个终端窗口，实时显示它在干什么
+  --quiet          不打印过程进度
+  --force          忽略递归深度限制（agent 互相调用最多两层，默认禁止借道绕圈）
+  --json           额外打印结果 JSON（含 sessionId、耗时、线程）
+  --session ID     （仅 dsh）发进桌面版的这个会话；会话沿用自己的权限和上下文，
+                   --mode / --add-dir / --thread 不生效
+  --steer          （配 --session）插进它正在跑的这一轮；默认排队，等这一轮结束再处理
+"""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+import base64
+import hashlib
+import hmac
+from pathlib import Path
+
+HOME = Path.home()
+ROOT = HOME / ".local" / "state" / "agent-call"
+RUNS = ROOT / "runs"
+THREADS = ROOT / "threads.json"
+LOG = ROOT / "runs.jsonl"
+
+DSH_LAUNCHER = Path(
+    "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
+)
+DSH_PATCH = Path(__file__).resolve().parent / "dsh-headless.yml"
+MAX_DEPTH = 2
+DEFAULT_TIMEOUT = 1800
+
+MODES = ("read-only", "workspace-write", "danger-full-access")
+
+
+class Fail(Exception):
+    def __init__(self, msg: str, code: int = 2) -> None:
+        super().__init__(msg)
+        self.code = code
+
+
+# ---------------------------------------------------------------- 小工具
+
+
+def now() -> float:
+    return time.time()
+
+
+def stamp(ts: float | None = None) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts or now()))
+
+
+def emit(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def which(cmd: str) -> str | None:
+    return shutil.which(cmd)
+
+
+def dsh_exe() -> str:
+    if DSH_LAUNCHER.exists():
+        return str(DSH_LAUNCHER)
+    found = which("dsh")
+    if not found:
+        raise Fail("找不到 dsh：桌面版没装在 /Applications，PATH 里也没有 dsh")
+    return found
+
+
+def read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text())
+    except Exception:
+        return default
+
+
+def tail(path: Path, lines: int = 20) -> str:
+    try:
+        data = path.read_text(errors="replace").splitlines()
+    except Exception:
+        return ""
+    return "\n".join(data[-lines:])
+
+
+_STREAM = None
+
+
+def set_stream(fh) -> None:
+    global _STREAM
+    _STREAM = fh
+
+
+def render_dsh_line(key: str, line: str) -> None:
+    """把 dsh 的 NDJSON 事件渲染成人看的进度，写进 _STREAM。"""
+    if _STREAM is None:
+        return
+    if key == "err":
+        if line.startswith("dsh:") and "MISSING" in line or line.startswith("dsh: MISSING"):
+            _STREAM.write(f"· {line}\n")
+            _STREAM.flush()
+        return
+    if not line.startswith("{"):
+        return
+    try:
+        ev = json.loads(line)
+    except Exception:
+        return
+    t = ev.get("type")
+    if t == "thinking":
+        txt = (ev.get("text") or "").strip()
+        if txt:
+            _STREAM.write(f"\n🧠 {txt[:240]}\n")
+    elif t == "tool_call":
+        inp = ev.get("input") or {}
+        brief = inp.get("command") or inp.get("description") or json.dumps(inp, ensure_ascii=False)
+        _STREAM.write(f"🔧 {ev.get('tool')}: {str(brief)[:180]}\n")
+    elif t == "tool_result":
+        res = str(ev.get("result") or "").strip().replace("\n", " ")
+        _STREAM.write(f"   ↳ {res[:180]}\n")
+    elif t == "text":
+        txt = (ev.get("text") or "").strip()
+        if txt:
+            _STREAM.write(f"💬 {txt[:300]}\n")
+    elif t == "error":
+        _STREAM.write(f"✗ {ev.get('message')}\n")
+    elif t == "final":
+        _STREAM.write("✔ 本轮结束\n")
+    _STREAM.flush()
+
+
+class ThreadStore:
+    """线程表：key = 目录 + 名字，value = 该会话的 id。并发写用文件锁串行化。"""
+
+    def __init__(self) -> None:
+        self.path = THREADS
+
+    def _load(self) -> dict:
+        return read_json(self.path, {})
+
+    @staticmethod
+    def key(cwd: str, name: str) -> str:
+        return f"{os.path.realpath(cwd)}::{name}"
+
+    def get(self, cwd: str, name: str) -> dict | None:
+        return self._load().get(self.key(cwd, name))
+
+    def put(self, cwd: str, name: str, target: str, session_id: str, task: str) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.path, "a+") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                fh.seek(0)
+                try:
+                    data = json.loads(fh.read() or "{}")
+                except Exception:
+                    data = {}
+                data[self.key(cwd, name)] = {
+                    "target": target,
+                    "sessionId": session_id,
+                    "cwd": os.path.realpath(cwd),
+                    "name": name,
+                    "updatedAt": stamp(),
+                    "lastTask": task[:120],
+                }
+                fh.seek(0)
+                fh.truncate()
+                json.dump(data, fh, ensure_ascii=False, indent=1)
+                fh.write("\n")
+            finally:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+
+    def all(self) -> dict:
+        return self._load()
+
+
+# ---------------------------------------------------------------- 参数解析
+
+
+def parse(argv: list[str]) -> dict:
+    spec: dict = {
+        "target": None,
+        "task": [],
+        "cwd": os.getcwd(),
+        "thread": None,
+        "brief": None,
+        "mode": "workspace-write",
+        "timeout": DEFAULT_TIMEOUT,
+        "detach": False,
+        "force": False,
+        "json": False,
+        "all": False,
+        "run": None,
+        "add_dir": [],
+        "open": False,
+        "quiet": False,
+        "internal": None,
+        "session": None,
+        "steer": False,
+    }
+    taken: list[str] = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            spec["task"].extend(argv[i + 1 :])
+            break
+        if a == "--add-dir":
+            if i + 1 >= len(argv):
+                raise Fail("--add-dir 缺参数值")
+            spec["add_dir"].append(argv[i + 1])
+            i += 2
+            continue
+        if a in ("--cwd", "--thread", "--brief", "--mode", "--timeout", "--session"):
+            if i + 1 >= len(argv):
+                raise Fail(f"{a} 缺参数值")
+            spec[_dash(a)] = argv[i + 1]
+            i += 2
+            continue
+        if a in ("--detach", "--force", "--json", "--all", "--open", "--quiet", "--steer", "-h", "--help"):
+            if a in ("-h", "--help"):
+                print(__doc__)
+                raise SystemExit(0)
+            spec[_dash(a)] = True
+            i += 1
+            continue
+        if a == "--_run":  # 内部：后台执行的子进程
+            spec["internal"] = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith("-") and a != "-":
+            raise Fail(f"不认识的选项：{a}")
+        if spec["target"] is None:
+            spec["target"] = a
+            i += 1
+            continue
+        taken.append(a)
+        i += 1
+    # 子命令参数：status / result / logs 的 runId
+    if spec["target"] in ("status", "result", "logs", "watch") and taken:
+        spec["run"] = taken.pop(0)
+    spec["task"] = taken
+    spec["timeout"] = int(spec["timeout"])
+    if spec["mode"] not in MODES:
+        raise Fail(f"--mode 只能是 {' / '.join(MODES)}")
+    if not spec["internal"]:
+        if spec["target"] not in ("dsh", "claude", "codex", "list", "threads", "status", "result", "logs", "watch", None):
+            raise Fail(f"不认识的目标：{spec['target']}（可用 dsh / claude / codex / list）")
+    if (spec["session"] or spec["steer"]) and spec["target"] != "dsh":
+        raise Fail("--session / --steer 只对 dsh 有效")
+    if spec["steer"] and not spec["session"]:
+        raise Fail("--steer 要和 --session 一起用")
+    if spec["thread"] and len(spec["thread"]) > 60:
+        raise Fail("--thread 名字最长 60 个字符")
+    return spec
+
+
+def _dash(a: str) -> str:
+    return a.lstrip("-").replace("-", "_")
+
+
+def _is_command(a: str) -> bool:
+    return a in ("dsh", "claude", "codex", "list", "threads", "status", "result", "logs", "watch")
+
+
+# ---------------------------------------------------------------- 任务文本
+
+
+def build_task(spec: dict) -> str:
+    parts = []
+    if spec["brief"]:
+        p = Path(spec["brief"]).expanduser()
+        if not p.is_absolute():
+            p = Path(spec["cwd"]) / p
+        if not p.is_file():
+            raise Fail(f"任务书不存在：{p}")
+        parts.append(
+            f"请完整读取任务书 {p}，按里面的要求把活干完，"
+            "不要中途停下来等我确认；结束时简要汇报做了什么、改了哪些文件、还剩什么。"
+        )
+    extra = " ".join(spec["task"]).strip()
+    if extra:
+        parts.append(extra)
+    if not parts:
+        raise Fail("没给任务内容（任务文字或 --brief）")
+    return "\n\n".join(parts)
+
+
+# ---------------------------------------------------------------- 各 Agent 执行
+
+
+def run_cmd(cmd: list[str], cwd: str, timeout: int, env: dict, on_line=None) -> tuple[int, str, str, float]:
+    started = now()
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+        start_new_session=True,
+    )
+    bufs = {"out": [], "err": []}
+
+    def pump(stream, key):
+        try:
+            for line in stream:
+                bufs[key].append(line)
+                if on_line and line.strip():
+                    try:
+                        on_line(key, line.rstrip("\n"))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    threads = [threading.Thread(target=pump, args=(proc.stdout, "out"), daemon=True),
+               threading.Thread(target=pump, args=(proc.stderr, "err"), daemon=True)]
+    for t in threads:
+        t.start()
+    timed_out = False
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except Exception:
+            pass
+        proc.wait()
+    for t in threads:
+        t.join(timeout=5)
+    out = "".join(bufs["out"])
+    err = "".join(bufs["err"])
+    if timed_out:
+        return 124, out, err + f"\n[agent-call] 超过 {timeout}s，已中止", now() - started
+    return proc.returncode, out, err, now() - started
+
+
+# ---------------------------------------------------------------- dsh 桌面会话（--session）
+# 桌面版 = Electron 外壳 + 本机 Host 进程，Host 在 127.0.0.1:<随机端口>/api 提供和桌面前端同一套接口。
+# 用 ~/.dsh/.credentials.yaml 里的签名密钥自签 cookie 调它。cookie 和密钥只在内存里，
+# 不写 runs.jsonl / job.json / stream.txt，也不进报错信息。接口细节见
+# references/dsh-外部控制调研.md；DSH 升级后报 401 或 gateway/arguments-invalid 就去那里按行号核对。
+
+DSH_CREDENTIALS = HOME / ".dsh" / ".credentials.yaml"
+DSH_DOC_HINT = "（DSH 升级后接口或 cookie 格式可能变了，按 AgentOps/references/dsh-外部控制调研.md 核对）"
+_NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _b64(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def _dsh_secret() -> bytes:
+    try:
+        text = DSH_CREDENTIALS.read_text()
+    except OSError:
+        raise Fail(f"读不到 {DSH_CREDENTIALS}，签不了桌面 Host 的 cookie")
+    m = re.search(r"client-connection/browser-session:.*?\n\s+secret:\s*['\"]?([A-Za-z0-9_-]+)", text, re.S)
+    if not m:
+        raise Fail(f"{DSH_CREDENTIALS} 里没有 client-connection/browser-session 的 secret" + DSH_DOC_HINT)
+    raw = m.group(1)
+    return base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+
+
+class DshHost:
+    def __init__(self, port: int, key: bytes) -> None:
+        self.port = port
+        self.authority = f"127.0.0.1:{port}"
+        ms = int(now() * 1000)
+        body = _b64(json.dumps({"version": 1, "authority": self.authority, "issuedAt": ms,
+                                "expiresAt": ms + 3600_000}, separators=(",", ":")).encode())
+        sig = _b64(hmac.new(key, body.encode(), hashlib.sha256).digest())
+        name = "dsh-auth-" + _b64(hashlib.sha256(self.authority.encode()).digest())
+        self._cookie = f"{name}=v1.{body}.{sig}"
+
+    def call(self, method: str, args: dict, timeout: float = 30):
+        req = urllib.request.Request(
+            f"http://{self.authority}/api/{method}",
+            data=json.dumps({"type": "client-request", "rpcId": str(uuid.uuid4()),
+                             "method": method, "payload": {"args": args}}).encode(),
+            headers={"content-type": "application/json", "cookie": self._cookie},
+        )
+        try:
+            with _NO_PROXY.open(req, timeout=timeout) as resp:
+                data = json.load(resp)
+        except urllib.error.HTTPError as exc:
+            raise Fail(f"桌面 Host {method} 返回 HTTP {exc.code}" + (DSH_DOC_HINT if exc.code in (401, 403) else ""))
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise Fail(f"桌面 Host {method} 连不上：{getattr(exc, 'reason', exc)}")
+        res = data.get("result") or {}
+        if not res.get("ok"):
+            err = res.get("error") or {}
+            code = err.get("code") or "unknown"
+            raise Fail(f"桌面 Host {method} 报错 {code}：{err.get('message', '')}"
+                       + (DSH_DOC_HINT if "arguments-invalid" in str(code) else ""))
+        return res.get("value")
+
+
+def _dsh_host_ports() -> list[int]:
+    pids = subprocess.run(["pgrep", "-f", "dsh-desktop-host/lib/index.js"],
+                          capture_output=True, text=True).stdout.split()
+    ports: list[int] = []
+    for pid in pids:
+        out = subprocess.run(["lsof", "-nP", "-a", "-p", pid, "-iTCP", "-sTCP:LISTEN"],
+                             capture_output=True, text=True).stdout
+        ports += [int(p) for p in re.findall(r"127\.0\.0\.1:(\d+) \(LISTEN\)", out)]
+    return sorted(set(ports), key=lambda p: p == 9230)   # 9230 是 Inspector 调试口，放最后
+
+
+def dsh_host(required: bool = True) -> DshHost | None:
+    ports = _dsh_host_ports()
+    if ports:
+        key = _dsh_secret()
+        for port in ports:
+            host = DshHost(port, key)
+            try:
+                host.call("session/list", {"_request": {}}, timeout=5)
+                return host
+            except Fail:
+                continue
+    if required:
+        raise Fail("DeepSeek Harness 桌面版没开（找不到桌面 Host 的 /api），--session 用不了。"
+                   "不会退回 headless：那是另一个新会话。")
+    return None
+
+
+def dsh_session_rows(host: DshHost) -> list[dict]:
+    """顶层会话（排除子代理），按最近活动倒序。"""
+    rows = []
+    for it in host.call("session/list", {"_request": {}}, timeout=30).get("items") or []:
+        v = (it.get("projections") or {}).get("values") or {}
+        model = (v.get("modelSelection") or {}).get("next") or {}
+        rows.append({
+            "id": it.get("sessionId"),
+            "title": v.get("title") or ("（空白）" if it.get("blank") else "（无标题）"),
+            "cwd": it.get("cwd") or "",
+            "running": bool(it.get("running")),
+            "updatedAt": it.get("updatedAt") or 0,
+            "model": model.get("model") or "",
+            "sub": bool(it.get("parentSessionId")) or it.get("origin") == "subagent",
+            "questions": (v.get("userQuestions") or {}).get("active") or [],
+        })
+    rows.sort(key=lambda r: r["updatedAt"], reverse=True)
+    return rows
+
+
+def dsh_resolve_session(host: DshHost, ref: str) -> str:
+    rows = dsh_session_rows(host)
+    for r in rows:
+        if r["id"] in (ref, f"session-{ref}"):
+            return r["id"]
+    top = [r for r in rows if not r["sub"]]
+    hits = [r for r in top if r["id"].startswith(ref) or r["id"].startswith(f"session-{ref}")]
+    if not hits:
+        hits = [r for r in top if ref in r["title"]]
+    if len(hits) == 1:
+        return hits[0]["id"]
+    if not hits:
+        raise Fail(f"桌面版里没有匹配「{ref}」的会话，用 agent-call dsh sessions 看看")
+    names = "\n".join(f"  {r['id']}  {r['title']}" for r in hits[:8])
+    raise Fail(f"「{ref}」匹配到 {len(hits)} 个会话，写全 id：\n{names}")
+
+
+def _caller_name() -> str:
+    if os.environ.get("CLAUDECODE"):
+        return "Claude Code"
+    if any(k.startswith("CODEX_") for k in os.environ):
+        return "Codex"
+    return "agent-call"
+
+
+def _dsh_events_after(host: DshHost, sid: str, cursor: int) -> list[dict]:
+    """取 seq > cursor 的全部事件（session/events 从日志尾往前翻页）。"""
+    events: list[dict] = []
+    before = None
+    while True:
+        args: dict = {"address": {"kind": "session", "sessionId": sid}, "maxMessages": 40}
+        if before is not None:
+            args["beforeSeq"] = before
+        page = host.call("session/events", {"request": args}, timeout=60)
+        recs = [r.get("event") or {} for r in page.get("records") or []]
+        if not recs:
+            break
+        events = recs + events
+        low = min(e.get("seq") or 0 for e in recs)
+        if low <= cursor + 1 or not page.get("hasMore"):
+            break
+        before = low
+    return sorted((e for e in events if (e.get("seq") or 0) > cursor), key=lambda e: e["seq"])
+
+
+def _event_text(ev: dict) -> str:
+    msg = (ev.get("data") or {}).get("message") or {}
+    return "\n".join(c.get("text") or "" for c in msg.get("content") or []
+                     if c.get("type") == "text").strip()
+
+
+def _my_turn(events: list[dict], req_id: str) -> dict:
+    """在事件里找到这条消息落进的那一轮：它的回复、是否结束。queue 时那一轮在别人之后；steer 时就是正在跑的那一轮。"""
+    turn, mine_seq, out = None, None, {"seen": False, "ended": False, "end": None, "reply": "", "progress": []}
+    for ev in events:
+        t, d = ev.get("type"), ev.get("data") or {}
+        if isinstance(d, dict) and isinstance(d.get("turn"), int) and mine_seq is None:
+            turn = d["turn"]
+        if t == "user/message" and (d.get("source") or {}).get("rpcId") == req_id:
+            mine_seq, out["seen"] = ev["seq"], True
+            continue
+        if mine_seq is None:
+            continue
+        if turn is None and isinstance(d.get("turn"), int):
+            turn = d["turn"]
+        if d.get("turn") not in (None, turn):
+            continue
+        if t == "assistant/message":
+            txt = _event_text(ev)
+            if txt:
+                out["reply"] = txt
+                out["progress"].append((ev["seq"], f"💬 {txt[:300]}"))
+        elif t == "tool/call":
+            brief = d.get("arguments") or ""
+            try:
+                a = json.loads(brief) if isinstance(brief, str) else brief
+                brief = a.get("description") or a.get("command") or brief
+            except Exception:
+                pass
+            out["progress"].append((ev["seq"], f"🔧 {d.get('name')}: {str(brief)[:180]}"))
+        elif t == "turn/end" and d.get("turn") == turn:
+            out["ended"], out["end"] = True, (d.get("reason") or {}).get("kind")
+    return out
+
+
+def exec_dsh_session(spec: dict, task: str) -> dict:
+    """往桌面版会话发一条消息（queue 或 steer），等这条消息所在的那一轮结束，取那一轮的最后答复。"""
+    started = now()
+    host = dsh_host()
+    sid = dsh_resolve_session(host, spec["session"])
+    state = host.call("session/state", {"request": {"sessionId": sid}})
+    cursor = state["cursor"]
+    req_id = str(uuid.uuid4())   # Host 把它记成这条用户消息的 source.rpcId，靠它找回自己那一轮
+    mode = "steer" if spec.get("steer") else "queue"
+    if state.get("running") and _STREAM is not None:
+        _STREAM.write("· 会话正在跑，" + ("插进当前这一轮\n" if mode == "steer" else "消息排队，等这一轮结束后处理\n"))
+    host.call("session/prompt", {"request": {
+        "requestId": req_id, "sessionId": sid, "mode": mode,
+        "content": [{"type": "text", "text": f"【来自 {_caller_name()}】{task}"}],
+    }})
+    deadline = started + spec["timeout"]
+    shown: set[int] = set()
+    events: list[dict] = []
+    idle_unseen = 0
+    while True:
+        left = deadline - now()
+        if left <= 0:
+            raise Fail(f"等了 {spec['timeout']}s 还没跑完；消息已发进 {sid}，在桌面版里看进度", code=124)
+        # wait 要等整个队列清空才回 idle；后面还有别人排队时，靠 30 秒一次的 timeout 回来检查自己那一轮
+        wait_ms = int(min(30, max(1, left)) * 1000)
+        w = host.call("session/wait", {"request": {"sessionId": sid, "afterSeq": cursor, "timeoutMs": wait_ms,
+                                                   "maxMessages": 1}}, timeout=wait_ms / 1000 + 30)
+        events += _dsh_events_after(host, sid, events[-1]["seq"] if events else cursor)
+        mine = _my_turn(events, req_id)
+        for seq, line in mine["progress"]:
+            if seq not in shown and _STREAM is not None:
+                shown.add(seq)
+                _STREAM.write(line + "\n")
+                _STREAM.flush()
+        if mine["ended"]:
+            if mine["reply"]:
+                return {"text": mine["reply"], "sessionId": sid, "exitCode": 0,
+                        "elapsed": round(now() - started, 1), "stderr": "",
+                        **({"turnEnd": mine["end"]} if mine["end"] != "completed" else {})}
+            raise Fail(f"会话 {sid} 这一轮结束了（{mine['end']}），但没有文字答复（它没回复）", code=4)
+        st = w.get("state") or {}
+        if w.get("reason") == "input-required":
+            kinds = "、".join(st.get("pendingInput") or []) or "输入"
+            qs = next((r["questions"] for r in dsh_session_rows(host) if r["id"] == sid), [])
+            detail = f"\n{json.dumps(qs, ensure_ascii=False)[:600]}" if qs else ""
+            raise Fail(f"会话 {sid} 在等用户（{kinds}），agent-call 不代答；请用户在桌面版里处理。{detail}"
+                       + (f"\n它到这里为止的答复：{mine['reply']}" if mine["reply"] else ""), code=3)
+        if w.get("reason") == "idle" and not st.get("running") and not st.get("queue"):
+            if mine["seen"]:   # 空闲但自己那一轮没有 turn/end：只可能是被中断，回复有就交回
+                if mine["reply"]:
+                    return {"text": mine["reply"], "sessionId": sid, "exitCode": 0,
+                            "elapsed": round(now() - started, 1), "stderr": ""}
+            idle_unseen += 1
+            if idle_unseen >= 5:
+                raise Fail(f"会话 {sid} 已空闲，但这条消息之后没有新的答复（它没回复）", code=4)
+            time.sleep(2)
+
+
+def exec_dsh(spec: dict, task: str, thread: dict | None) -> dict:
+    if spec.get("session"):
+        return exec_dsh_session(spec, task)
+    exe = dsh_exe()
+    if not DSH_PATCH.is_file():
+        raise Fail(f"缺少账号补丁：{DSH_PATCH}")
+    cmd = [
+        exe, "headless",
+        "--patch", str(DSH_PATCH),
+        "--permission-mode", spec["mode"],
+        "--approval-policy", "never",
+        "--json",
+    ]
+    extra = list(spec.get("add_dir") or [])
+    git_dir = Path(spec["cwd"]) / ".git"
+    if spec["mode"] == "workspace-write" and git_dir.exists():
+        extra.append(str(git_dir))          # 要提交就得让沙箱看见 .git
+    for d in extra:
+        cmd += ["--add-dir", os.path.realpath(d)]   # dsh 沙箱拒绝符号链接（/tmp → /private/tmp）
+    if thread and thread.get("target") == "dsh" and thread.get("sessionId"):
+        cmd += ["--session-id", thread["sessionId"]]
+    cmd.append(task)
+
+    env = os.environ.copy()
+    code, out, err, elapsed = run_cmd(cmd, spec["cwd"], spec["timeout"], env,
+                                      on_line=render_dsh_line if _STREAM else None)
+
+    text, session_id, error = "", None, None
+    lines = [ln for ln in out.splitlines() if ln.strip().startswith("{")]
+    for ln in lines:
+        try:
+            ev = json.loads(ln)
+        except Exception:
+            continue
+        if ev.get("type") == "session":
+            session_id = ev.get("sessionId")
+        elif ev.get("type") == "final":
+            session_id = ev.get("sessionId") or session_id
+            text = ev.get("text") or ""
+        elif ev.get("type") == "error":
+            error = ev.get("message") or "unknown error"
+    if not text and error:
+        raise Fail(f"dsh 报错：{error}" + (f"\n{tail_str(err)}" if err.strip() else ""))
+    if code != 0 and not text:
+        raise Fail(f"dsh 退出码 {code}" + (f"\n{tail_str(err)}" if err.strip() else ""))
+    return {
+        "text": text,
+        "sessionId": session_id,
+        "exitCode": code,
+        "elapsed": round(elapsed, 1),
+        "stderr": tail_str(err),
+    }
+
+
+def exec_claude(spec: dict, task: str, thread: dict | None) -> dict:
+    exe = which("claude")
+    if not exe:
+        raise Fail("PATH 里找不到 claude")
+    cmd = [exe, "-p", "--output-format", "json", "--permission-mode",
+           "plan" if spec["mode"] == "read-only" else "bypassPermissions"]
+    if thread and thread.get("target") == "claude" and thread.get("sessionId"):
+        cmd += ["--resume", thread["sessionId"]]
+    cmd.append(task)
+    code, out, err, elapsed = run_cmd(cmd, spec["cwd"], spec["timeout"], os.environ.copy())
+    data, text, session_id, error = {}, "", None, None
+    for ln in out.splitlines():
+        ln = ln.strip()
+        if not ln.startswith("{"):
+            continue
+        try:
+            ev = json.loads(ln)
+        except Exception:
+            continue
+        data = ev
+    if data:
+        text = data.get("result") or ""
+        session_id = data.get("session_id") or data.get("sessionId")
+        if data.get("is_error") or data.get("subtype") not in (None, "success"):
+            error = data.get("result") or data.get("error") or "claude 返回失败"
+    if not text and error:
+        raise Fail(str(error))
+    if code != 0 and not text:
+        raise Fail(f"claude 退出码 {code}" + (f"\n{tail_str(err)}" if err.strip() else ""))
+    return {
+        "text": text,
+        "sessionId": session_id,
+        "exitCode": code,
+        "elapsed": round(elapsed, 1),
+        "stderr": tail_str(err),
+    }
+
+
+def exec_codex(spec: dict, task: str, thread: dict | None) -> dict:
+    exe = which("codex")
+    if not exe:
+        raise Fail("PATH 里找不到 codex")
+    last = RUNS / f".last-{uuid.uuid4().hex[:8]}.txt"
+    cmd = [exe, "exec", "--skip-git-repo-check", "-C", spec["cwd"],
+           "-s", spec["mode"], "-o", str(last)]
+    if thread and thread.get("target") == "codex" and thread.get("sessionId"):
+        cmd = [exe, "exec", "resume", thread["sessionId"], "--skip-git-repo-check",
+               "-s", spec["mode"], "-o", str(last)]
+    cmd.append(task)
+    code, out, err, elapsed = run_cmd(cmd, spec["cwd"], spec["timeout"], os.environ.copy())
+    text = ""
+    try:
+        text = last.read_text().strip()
+        last.unlink()
+    except Exception:
+        pass
+    session_id = None
+    m = re.search(r"session id: ([0-9a-f-]{8,})", out + err)
+    if m:
+        session_id = m.group(1)
+    if code != 0 and not text:
+        raise Fail(f"codex 退出码 {code}" + (f"\n{tail_str(err) or tail_str(out)}" if (err or out) else ""))
+    return {
+        "text": text,
+        "sessionId": session_id,
+        "exitCode": code,
+        "elapsed": round(elapsed, 1),
+        "stderr": tail_str(err),
+    }
+
+
+EXECUTORS = {"dsh": exec_dsh, "claude": exec_claude, "codex": exec_codex}
+
+
+def tail_str(s: str, lines: int = 8) -> str:
+    s = (s or "").strip()
+    if not s:
+        return ""
+    return "\n".join(s.splitlines()[-lines:])
+
+
+# ---------------------------------------------------------------- 一次执行（含后台）
+
+
+def prepare(spec: dict) -> dict:
+    task = build_task(spec)
+    depth = int(os.environ.get("AGENT_CALL_DEPTH", "0") or 0)
+    if depth >= MAX_DEPTH and not spec["force"]:
+        raise Fail(
+            f"已经是第 {depth} 层 Agent 互相调用，再套下去会无限套娃；确需如此加 --force"
+        )
+    cwd = os.path.realpath(os.path.expanduser(spec["cwd"]))
+    if not os.path.isdir(cwd):
+        raise Fail(f"目录不存在：{cwd}")
+    thread = ThreadStore().get(cwd, spec["thread"]) if spec["thread"] else None
+    if thread and thread.get("target") != spec["target"]:
+        thread = None
+    session = None
+    if spec["session"]:   # 先在前台解析，Host 没开或 id 不对当场报错；--mode/--add-dir/--thread 忽略
+        session = dsh_resolve_session(dsh_host(), spec["session"])
+        thread = None
+    # session/steer 必须写进 job：--detach 的后台进程只读 job.json，漏了会悄悄走 headless 新开会话
+    return {"target": spec["target"], "task": task, "cwd": cwd, "mode": spec["mode"],
+            "timeout": spec["timeout"], "add_dir": spec["add_dir"],
+            "quiet": spec["quiet"], "threadName": None if session else spec["thread"],
+            "thread": thread, "session": session, "steer": spec["steer"]}
+
+
+def run_once(job: dict, out_path: Path | None = None) -> dict:
+    started = now()
+    depth = int(os.environ.get("AGENT_CALL_DEPTH", "0") or 0)
+    os.environ["AGENT_CALL_DEPTH"] = str(depth + 1)
+    run_dir = job.get("runDir")
+    stream_fh = None
+    if run_dir:
+        stream_fh = open(Path(run_dir) / "stream.txt", "a")
+        set_stream(stream_fh)
+    elif not job.get("quiet") and job["target"] == "dsh":
+        set_stream(sys.stderr)
+    try:
+        result = EXECUTORS[job["target"]](job, job["task"], job.get("thread"))
+    finally:
+        set_stream(None)
+        if stream_fh:
+            stream_fh.close()
+    result.setdefault("ok", True)
+    result["target"] = job["target"]
+    result["threadName"] = job["threadName"]
+    result["startedAt"] = stamp(started)
+    if result.get("sessionId") and job["threadName"]:
+        ThreadStore().put(job["cwd"], job["threadName"], job["target"],
+                          result["sessionId"], job["task"])
+    if out_path:
+        out_path.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n")
+    _log(result, job)
+    return result
+
+
+def _log(result: dict, job: dict) -> None:
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with open(LOG, "a") as fh:
+            fh.write(json.dumps({
+                "at": stamp(), "target": result["target"], "ok": result.get("ok", True),
+                "runId": job.get("runId"), "thread": job.get("threadName"),
+                "cwd": job["cwd"], "sessionId": result.get("sessionId"),
+                "elapsed": result.get("elapsed"), "chars": len(result.get("text") or ""),
+                "task": job["task"][:160],
+            }, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def start_detached(spec: dict, job: dict) -> dict:
+    rid = time.strftime("%Y%m%d-%H%M%S") + f"-{job['target']}-{uuid.uuid4().hex[:4]}"
+    d = RUNS / rid
+    d.mkdir(parents=True, exist_ok=True)
+    job["runDir"] = str(d)
+    (d / "job.json").write_text(json.dumps(job, ensure_ascii=False, indent=1) + "\n")
+    log = open(d / "console.log", "w")
+    proc = subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__), "--_run", str(d)],
+        cwd=job["cwd"], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    if spec.get("open"):
+        script = d / "watch.command"
+        script.write_text(
+            '#!/bin/bash\n'
+            f'"{sys.executable}" "{os.path.abspath(__file__)}" watch {rid}\n'
+            'echo\necho "—— 这次运行结束了，窗口留着，可以继续在这里敲命令 ——"\n'
+            'exec bash -l\n'
+        )
+        script.chmod(0o755)
+        subprocess.run(["open", "-a", "Terminal", str(script)], check=False)
+    return {"runId": rid, "pid": proc.pid, "dir": str(d), "thread": job["threadName"],
+            "target": job["target"], "startedAt": stamp()}
+
+
+def detached_worker(d: Path) -> int:
+    job = json.loads((d / "job.json").read_text())
+    job["runId"] = d.name
+    try:
+        res = run_once(job, d / "result.json")
+        (d / "done").write_text(json.dumps({"ok": True, "at": stamp()}) + "\n")
+        return 0 if res.get("ok", True) else 1
+    except Fail as exc:
+        (d / "result.json").write_text(json.dumps(
+            {"ok": False, "error": str(exc), "code": exc.code, "target": job["target"],
+             "threadName": job.get("threadName"), "finishedAt": stamp()},
+            ensure_ascii=False, indent=1) + "\n")
+        (d / "done").write_text(json.dumps({"ok": False, "at": stamp()}) + "\n")
+        print(f"[agent-call] 失败：{exc}", flush=True)
+        return 1
+    except Exception as exc:  # 兜底，别让后台进程静默死掉
+        (d / "result.json").write_text(json.dumps(
+            {"ok": False, "error": f"{type(exc).__name__}: {exc}"}, ensure_ascii=False) + "\n")
+        (d / "done").write_text(json.dumps({"ok": False, "at": stamp()}) + "\n")
+        raise
+
+
+# ---------------------------------------------------------------- 子命令
+
+
+def cmd_list() -> int:
+    rows = []
+    for name in ("dsh", "claude", "codex"):
+        if name == "dsh":
+            p = DSH_LAUNCHER if DSH_LAUNCHER.exists() else which("dsh")
+            try:
+                host = dsh_host(required=False)
+            except Fail:
+                host = None
+            extra = f"（桌面 Host：端口 {host.port}）" if host else "（桌面 Host：未运行）"
+        else:
+            p, extra = which(name), ""
+        rows.append((name, (str(p) if p else "未安装") + extra))
+    width = max(len(r[0]) for r in rows)
+    for name, path in rows:
+        print(f"{name.ljust(width)}  {path}")
+    print()
+    threads = ThreadStore().all()
+    print(f"线程 {len(threads)} 条，运行目录 {RUNS}")
+    return 0
+
+
+def cmd_threads() -> int:
+    threads = ThreadStore().all()
+    if not threads:
+        print("还没有线程。用 --thread 名字 建一条。")
+        return 0
+    for t in sorted(threads.values(), key=lambda x: x.get("updatedAt", ""), reverse=True):
+        print(f"{t.get('updatedAt','')}  {t.get('target','')}  {t.get('name','')}  "
+              f"[{t.get('sessionId','')}]  {t.get('cwd','')}")
+        print(f"    上次：{t.get('lastTask','')}")
+    return 0
+
+
+def _run_dir(rid: str) -> Path:
+    rid = (rid or "").strip().splitlines()[0].strip()
+    d = RUNS / rid
+    if not d.is_dir():
+        raise Fail(f"没有这次运行：{rid}")
+    return d
+
+
+def cmd_status(rid: str | None, show_all: bool) -> int:
+    if show_all or not rid:
+        dirs = sorted([p for p in RUNS.iterdir() if p.is_dir()], reverse=True)[:10] if RUNS.is_dir() else []
+        if not dirs:
+            print("还没有后台运行。")
+            return 0
+        for d in dirs:
+            done = (d / "done").exists()
+            res = read_json(d / "result.json", {}) if done else {}
+            mark = "完成" if done else "在跑"
+            extra = "" if not done else ("成功" if res.get("ok") else f"失败：{res.get('error','')[:60]}")
+            print(f"{d.name}  {mark}  {extra}")
+        return 0
+    d = _run_dir(rid)
+    res = read_json(d / "result.json", None)
+    if (d / "done").exists() and res:
+        print(f"{rid}：{'成功' if res.get('ok') else '失败'}")
+        if res.get("ok"):
+            print(f"耗时 {res.get('elapsed')}s，会话 {res.get('sessionId') or '-'}")
+            print(res.get("text", ""))
+        else:
+            print(res.get("error", ""))
+        return 0 if res.get("ok") else 1
+    print(f"{rid}：还在跑（{stamp()}）")
+    print(tail(d / "console.log", 8))
+    return 2
+
+
+def cmd_result(rid: str, timeout: int = 7200) -> int:
+    d = _run_dir(rid)
+    deadline = now() + timeout
+    while now() < deadline:
+        if (d / "done").exists():
+            res = read_json(d / "result.json", {})
+            if res.get("ok"):
+                print(res.get("text", ""))
+                return 0
+            print(res.get("error", "失败"), file=sys.stderr)
+            return res.get("code") or 1
+        time.sleep(1)
+    print(f"等超时了，还在跑。看进度：agent-call logs {rid}", file=sys.stderr)
+    return 2
+
+
+def cmd_watch(rid: str) -> int:
+    """跟着看它干到哪：读 stream.txt，直到 done。"""
+    d = _run_dir(rid)
+    f = d / "stream.txt"
+    pos = 0
+    while True:
+        if f.exists():
+            try:
+                with open(f) as fh:
+                    fh.seek(pos)
+                    chunk = fh.read()
+                    pos = fh.tell()
+            except Exception:
+                chunk = ""
+            if chunk:
+                sys.stdout.write(chunk)
+                sys.stdout.flush()
+        if (d / "done").exists():
+            if f.exists():
+                with open(f) as fh:
+                    fh.seek(pos)
+                    rest = fh.read()
+                if rest:
+                    sys.stdout.write(rest)
+                    sys.stdout.flush()
+            res = read_json(d / "result.json", {})
+            print("\n=== 最终答复 ===")
+            print(res.get("text") or res.get("error") or "（没有输出）")
+            return 0 if res.get("ok") else 1
+        time.sleep(0.7)
+
+
+def cmd_dsh_sessions(show_all: bool) -> int:
+    rows = [r for r in dsh_session_rows(dsh_host()) if not r["sub"]]
+    for r in rows if show_all else rows[:20]:
+        flag = "在跑" if r["running"] else "空闲"
+        print(f"{stamp(r['updatedAt'] / 1000)}  {flag}  {r['id']}  {r['title'][:40]}")
+        print(f"    {r['cwd']}  {r['model']}")
+    if not show_all and len(rows) > 20:
+        print(f"…… 共 {len(rows)} 个，--all 看全部")
+    return 0
+
+
+def cmd_logs(rid: str) -> int:
+    d = _run_dir(rid)
+    print(tail(d / "console.log", 40))
+    return 0
+
+
+# ---------------------------------------------------------------- 入口
+
+
+def main(argv: list[str]) -> int:
+    try:
+        spec = parse(argv)
+        if spec["internal"]:
+            return detached_worker(Path(spec["internal"]))
+        target = spec["target"]
+        if target == "list":
+            return cmd_list()
+        if target == "threads":
+            return cmd_threads()
+        if target == "status":
+            return cmd_status(spec["run"], spec["all"])
+        if target == "result":
+            if not spec["run"]:
+                raise Fail("要指定 runId")
+            return cmd_result(spec["run"], spec["timeout"])
+        if target == "logs":
+            if not spec["run"]:
+                raise Fail("要指定 runId")
+            return cmd_logs(spec["run"])
+        if target == "watch":
+            if not spec["run"]:
+                raise Fail("要指定 runId")
+            return cmd_watch(spec["run"])
+        if not target:
+            print(__doc__)
+            return 0
+        if target == "dsh" and spec["task"] == ["sessions"] and not spec["brief"] and not spec["session"]:
+            return cmd_dsh_sessions(spec["all"])
+
+        job = prepare(spec)
+        if spec["open"]:
+            spec["detach"] = True
+        if spec["detach"]:
+            info = start_detached(spec, job)
+            if spec["json"]:
+                print(json.dumps(info, ensure_ascii=False))
+            else:
+                where = f"会话 {job['session']}" if job.get("session") else f"线程 {info['thread'] or '无'}"
+                print(f"已派给 {info['target']}，runId {info['runId']}（{where}）")
+                print(f"看结果：agent-call result {info['runId']}")
+            return 0
+
+        if job.get("session"):
+            emit(f"[agent-call] → dsh 桌面会话 {job['session']}（{'steer' if job['steer'] else 'queue'}）")
+        else:
+            emit(f"[agent-call] → {job['target']}  （目录 {job['cwd']}，权限 {job['mode']}）")
+        res = run_once(job)
+        if spec["json"]:
+            print(json.dumps(res, ensure_ascii=False, indent=1))
+        else:
+            if res.get("text"):
+                print(res["text"])
+            emit(f"[agent-call] 完成 {res.get('elapsed')}s，会话 {res.get('sessionId') or '-'}")
+        return 0 if res.get("ok", True) else 1
+    except Fail as exc:
+        emit(f"[agent-call] {exc}")
+        return exc.code
+    except KeyboardInterrupt:
+        emit("[agent-call] 已中断")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

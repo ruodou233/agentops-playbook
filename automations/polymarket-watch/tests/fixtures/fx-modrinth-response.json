@@ -1,0 +1,23 @@
+{
+  "hits": [
+    {
+      "project_id": "mr-001",
+      "slug": "auto-farming",
+      "title": "Auto Farming Mechanics",
+      "description": "Adds automated crop rotation and soil management to farming.",
+      "categories": ["technology", "automation"],
+      "follows": 8500,
+      "date_created": "2026-07-25T14:00:00Z"
+    },
+    {
+      "project_id": "mr-002",
+      "slug": "combat-overhaul",
+      "title": "Combat Overhaul",
+      "description": "Completely reworks melee and ranged combat with directional attacks.",
+      "categories": ["gameplay", "combat"],
+      "follows": 6200,
+      "date_created": "2026-08-05T09:00:00Z"
+    }
+  ],
+  "total_hits": 340
+}

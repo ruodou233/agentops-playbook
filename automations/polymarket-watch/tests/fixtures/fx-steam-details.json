@@ -1,0 +1,38 @@
+{
+  "response": {
+    "result": 3,
+    "resultcount": 3,
+    "publishedfiledetails": [
+      {
+        "publishedfileid": "3001",
+        "result": 1,
+        "title": "Epic Overhaul",
+        "description": "A complete game mechanics overhaul that changes combat, AI, and progression systems.",
+        "time_created": 1723000000,
+        "tags": [{"tag": "Gameplay"}, {"tag": "Overhaul"}],
+        "app_name": "TestGame",
+        "lifetime_subscriptions": 45000
+      },
+      {
+        "publishedfileid": "3002",
+        "result": 1,
+        "title": "Map Pack Deluxe",
+        "description": "Five new maps for multiplayer.",
+        "time_created": 1722000000,
+        "tags": [{"tag": "Map"}],
+        "app_name": "TestGame",
+        "lifetime_subscriptions": 30000
+      },
+      {
+        "publishedfileid": "3003",
+        "result": 1,
+        "title": "Gameplay Tweaks",
+        "description": "Small balance adjustments to weapons and economy.",
+        "time_created": 1723500000,
+        "tags": [{"tag": "Gameplay"}, {"tag": "Mechanics"}],
+        "app_name": "TestGame",
+        "lifetime_subscriptions": 12000
+      }
+    ]
+  }
+}

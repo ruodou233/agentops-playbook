@@ -1,0 +1,89 @@
+# docs-backup 排除规则：Git 只留用户自己的项目和文档里的文字与代码。
+# 媒体、数据、Agent 草稿、第三方代码和不重要的目录不进 Git。
+# 以 / 开头：相对 ~/Documents 的路径，* 通配一层目录，匹配到的目录整个排除；以 / 结尾：任意层级的目录名（可通配）；其余：文件名通配。
+# 改完后重启服务生效：launchctl kickstart -k gui/$(id -u)/com.agentops.docs-backup
+
+# 依赖、虚拟环境、构建产物与缓存
+.git/
+node_modules/
+.venv/
+venv/
+site-packages/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.nuxt/
+.output/
+.next/
+.svelte-kit/
+dist/
+dist-*/
+build/
+.build/
+DerivedData/
+target/
+.cache/
+.gradle/
+Pods/
+.Trash/
+vendor/
+*.app/
+*chrome-profile*/
+
+# 密钥与凭据
+.secrets/
+.env
+.env.*
+*.pem
+*.key
+*.p12
+id_rsa*
+id_ed25519*
+auth.json
+*credentials*
+PRIVATE*
+*-keys.txt
+/Projects/陪聊AI/app/backend/config.json
+/Projects/陪聊AI/app/backend/providers.json
+/Projects/陪聊AI/app/scripts/bench_*.py
+
+# 和朋友的聊天原文（只在本机和 Mac mini 上留）
+*聊天原文*
+*聊天记录*
+*对话原文*
+*对话摘要*
+*微信-*私聊*
+*微信-*群聊*
+*聊天记录*/
+*对话原文*/
+/Codex/2026-08-29/distill-self-chat-ai/
+
+# Codex：只留每个会话 outputs/ 里的成品，其余（work/ 草稿、工具、图表中间稿）都不要
+/Codex/*/*/work/
+/Codex/*/*/work-*/
+/Codex/*/*/chart-*/
+/Codex/*/*/archive/
+/Codex/2026-05-21/cli/tools/
+/Codex/2026-06-05-skill-https-github-com-eze-is/
+/Codex/*/*/outputs/*备份/
+*draft_info.json
+*draft_content.json
+
+# 不重要的目录：电脑调试、研究数据与采集、第三方代码、零碎实验
+/电脑调试/
+/%E7%94%B5%E8%84%91%E8%B0%83%E8%AF%95/
+/finance-analysis-research/
+/rea/
+/ChatGPT/
+/kimi/
+/Zettlr Tutorial/
+/unciv-play/gradle-home/
+/个人主页素材/参考源码/
+/媒体/ai-tone-community-research/*/evidence/
+/媒体/ai-tone-community-research/*/raw/
+/*/.claude/worktrees/
+
+# AgentOps 里可重新生成的调研产物和运行状态（同其 .gitignore）
+/AgentOps/research/
+/AgentOps/automations/state/

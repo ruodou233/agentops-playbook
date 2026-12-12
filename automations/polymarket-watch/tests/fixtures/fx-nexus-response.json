@@ -1,0 +1,39 @@
+{
+  "data": {
+    "mods": {
+      "totalCount": 1200,
+      "nodes": [
+        {
+          "modId": 80001,
+          "name": "Advanced Combat AI",
+          "summary": "Completely rewrites NPC combat behavior with proper flanking and cover usage.",
+          "createdAt": "2026-07-20T10:00:00Z",
+          "updatedAt": "2026-08-10T05:00:00Z",
+          "endorsementCount": 520,
+          "game": {"domainName": "skyrimspecialedition", "name": "Skyrim Special Edition"},
+          "tags": [{"name": "Gameplay"}, {"name": "AI"}]
+        },
+        {
+          "modId": 80002,
+          "name": "Economy Rebalance",
+          "summary": "Overhauls the entire economy system with supply and demand simulation.",
+          "createdAt": "2026-08-01T08:00:00Z",
+          "updatedAt": "2026-08-12T12:00:00Z",
+          "endorsementCount": 310,
+          "game": {"domainName": "baldursgate3", "name": "Baldur's Gate 3"},
+          "tags": [{"name": "Gameplay"}, {"name": "Overhaul"}]
+        },
+        {
+          "modId": 80003,
+          "name": "Pretty Texture Pack",
+          "summary": "4K retexture of all surfaces.",
+          "createdAt": "2026-06-15T00:00:00Z",
+          "updatedAt": "2026-08-05T00:00:00Z",
+          "endorsementCount": 280,
+          "game": {"domainName": "skyrimspecialedition", "name": "Skyrim Special Edition"},
+          "tags": [{"name": "Textures"}]
+        }
+      ]
+    }
+  }
+}
