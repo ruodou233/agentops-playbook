@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """跨审离线回归测试。模拟模型调用，在临时目录验证分工、原文传递与归档。"""
-import importlib.machinery
+import importlib.util
+import io
+import sys
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,8 +12,9 @@ from threading import Barrier
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-review = importlib.machinery.SourceFileLoader(
-    "review", str(ROOT / "tools/review.py")).load_module()
+spec = importlib.util.spec_from_file_location("review", ROOT / "tools/review.py")
+review = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(review)
 
 SECRETS = [
     "Authorization: Bearer abcdefghijklmnop",
@@ -68,7 +72,8 @@ class PromptAssembly(unittest.TestCase):
     def test_each_role_carries_its_own_contract(self):
         """三路合同的关键要求与公开协议一致。"""
         musts = {"optimization": ("优化方案", "收益", "可行修法"),
-                 "simplification": ("保住目标", "取舍由主 Agent 决定"),
+                 "simplification": ("精简后靠什么实现", "可能损失什么", "强模型亲做与委派时的 Token 用量",
+                                    "上下文、交接、复核和返工", "产品体验与审美", "由主 Agent 决定"),
                  "research": ("联网", "近期进展", "可追溯来源")}
         for role in review.ROLES:
             p = review.build_prompt(review.ROLE_GOALS[role], "需求", "材料", "")
@@ -108,6 +113,31 @@ class ReviewFlow(unittest.TestCase):
         args = review.parse_args(self.argv + ["--phase", phase, "--role", role])
         with patch.object(review, "call_gemini", side_effect=reply):
             return review.run(args, self.root)
+
+    def test_entry_uses_its_own_config_and_archive(self):
+        self.assertEqual(review.ROOT, ROOT)
+        argv = ["review.py", *self.argv, "--phase", "post"]
+        env = {"TOKENSHENGSHENG_BASE_URL": "https://example.invalid", "TOKENSHENGSHENG_GEMINI_KEY": "dummy"}
+        response = b'{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}'
+        output = io.StringIO()
+        with patch.object(sys, "argv", argv), patch.object(review, "ROOT", self.root), \
+                patch.object(Path, "read_text", autospec=True, side_effect=self.read_input(env)) as read, \
+                patch("urllib.request.urlopen", return_value=io.BytesIO(response)), redirect_stdout(output):
+            self.assertEqual(review.main(), 0)
+        read.assert_any_call(review.KEY_FILE, "utf-8")
+        result = self.root / output.getvalue().strip()
+        self.assertEqual(result.parent, self.archive)
+        self.assertEqual(result.read_text(), "ok")
+
+    def read_input(self, env):
+        read = Path.read_text
+
+        def read_text(path, encoding):
+            if path == review.KEY_FILE:
+                return "\n".join(f"{key}={value}" for key, value in env.items())
+            return read(path, encoding)
+
+        return read_text
 
     def test_parallel_then_simplification_keeps_originals(self):
         outputs = {"optimization": "改进一\n\n完整代价", "research": "案例二\n## 检索来源\n出处",

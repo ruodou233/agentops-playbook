@@ -1,12 +1,24 @@
 # cross-review 运行细节（ops）
 
-> 日常入口是 `tools/review.py`。送审材料、三路合同与裁决见公开协议 `~/Documents/cross-review/SKILL.md`。
-> 定稿前用 `--phase pre --role all` 一次发起。工具并行调用优化和调研，再把两份原文连同共同材料交给精简会话。主 Agent 直接读取三份结果。
+送审材料、分工与裁决见 [cross-review 协议](https://github.com/ruodou233/cross-review/blob/main/SKILL.md)。`tools/review.py` 只用 Python 标准库，可独立运行。模型默认值和三路提示词在这个脚本里维护，通用测试在 `tools/tests/test_review.py`。
+
+## 运行会审
+
+在仓库根目录执行。定稿前先并行跑优化和调研，再把两份原文连同共同材料交给精简会话。主 Agent 直接读取三份结果。实施后单路验收，以最终确认方案、改口和验证证据为准。
+
+```bash
+python3 tools/review.py run --phase pre --role all --review-id plan-01 \
+  --request request.md --material plan.md
+python3 tools/review.py run --phase post --review-id check-01 \
+  --request request.md --material approved.md --diff changes.diff
+```
+
+单路补审可将 `all` 换成 `optimization`（旧名 `issues`）、`research` 或 `simplification`。离线测试用 `python3 -B -m unittest discover -s tools/tests -p test_review.py`。
 
 ## Gemini 审查位
 
-`tools/review.py` 调省省AI 中转的 Gemini 原生接口 `/v1beta/models/{model}:generateContent`，
-密钥和地址在 `~/.config/api-keys/your-upstream.env`（令牌分组只能调 gemini 型号）。
+配置文件默认是 `~/.config/api-keys/your-upstream.env`，也可以用环境变量 `CROSS_REVIEW_KEY_FILE` 指向自己的文件。每行一个 `名称=值`，`TOKENSHENGSHENG_BASE_URL` 填服务根地址，`TOKENSHENGSHENG_GEMINI_KEY` 填密钥。服务需支持 Gemini 原生接口 `/v1beta/models/{model}:generateContent`。按服务支持的型号设置 `CROSS_REVIEW_MODEL` 或传入 `--model`。
+
 默认先试 `gemini-4-neon`，调不通自动退到 `gemini-4-carbon`；`--model` 传单个型号就只用它。
 默认 `thinkingLevel=low`，单路约 1 分钟；复杂审查加 `--effort high`，单路 3～6 分钟，能多找到 low 漏掉的矛盾。
 单次请求 600 秒超时。仅定稿前的调研位开启谷歌搜索。
@@ -30,12 +42,12 @@ prompt 照 `tools/review.py` 的 `build_prompt` 拼：角色合同 + 用户原�
 
 ## 归档保留
 
-`cross-review/archive/<review-id>/` 下的 prompt 与 output 就是这次审查的全部凭据，常态保留。
+脚本默认在所在仓库的 `cross-review/archive/<review-id>/` 保存提示词与输出，发布时排除这些材料。
 无活跃复盘需求时可清理被后续轮次取代的中间产物；删除前逐文件核对引用，不按目录批量删。
 
 ## Claude 单路补审（作者本机示例）
 
-公开仓未附带 `bin/claude-review`。三路会审用上方 `tools/review.py`，可用 `python3 -m unittest discover -s tools/tests -p test_review.py` 单独验证。
+公开仓未附带 `bin/claude-review`，直接运行 `tools/tests` 全部测试时，依赖该脚本的 4 项仅在安装脚本的环境执行。
 
 `bin/claude-review` 只读传入的材料，适合单路补审或验收。联网调研用上方 Gemini 入口。默认型号为 `claude-opus-5-5`、effort 为 low；复杂审查加 `--effort high`。
 它经本机 Claude Desktop 网关 `http://127.0.0.1:15722/v1/messages` 和当前中转调用。

@@ -33,7 +33,8 @@ MODEL = os.environ.get("CROSS_REVIEW_MODEL", "gemini-4-neon,gemini-4-carbon")
 # thinkingLevel 默认 low，用户选了速度优先；复杂审查加 --effort high，能多找到 low 漏掉的矛盾，单路 3～6 分钟。
 EFFORT_DEFAULT = "low"
 # 密钥只放在本机配置目录，不进仓库。
-KEY_FILE = Path.home() / ".config/api-keys/your-upstream.env"
+KEY_FILE = Path(os.environ.get("CROSS_REVIEW_KEY_FILE", "~/.config/api-keys/your-upstream.env")).expanduser()
+ROOT = Path(__file__).resolve().parent.parent
 # 偶发挂起不返回，到点退出后重跑。
 GEMINI_TIMEOUT = 600
 
@@ -50,7 +51,7 @@ SECRET_PATTERNS = [
 ROLE_GOALS = {
     "optimization": "你负责优化方案。从用户真正想达到的效果出发，提出比当前方案更好的具体做法。可以改进局部，也可以重新设计。说明收益和主要代价。发现影响落地的事实错误、逻辑矛盾或实施障碍时，指出依据和可行修法。",
     "research": "你负责前沿调研。联网研究同类问题目前有哪些优秀方案、成熟实践和近期进展。优先查看原始资料和真实案例，核实影响选择的外部事实。结合本次约束说明哪些值得借鉴、哪些不适用，附可追溯来源。缺乏可靠证据时说明。",
-    "simplification": "你负责精简建议。以用户需求为准，审视原案、提供的优化与调研建议以及组合后的工作量。指出可以省去、合并或暂缓的内容，说明如何保住目标、会损失什么。若整体投入不值得，可以建议放弃。只提交精简意见，取舍由主 Agent 决定。",
+    "simplification": "你负责精简建议。以用户目标为准，审视原案和前两路建议。指出哪些工作可以省去、合并或暂缓，精简后靠什么实现，可能损失什么。涉及多代理时，比较强模型亲做与委派时的 Token 用量，把上下文、交接、复核和返工一起算进去，保留影响产品体验与审美的关键判断。整套方案不划算时可建议放弃。只提建议，由主 Agent 决定。",
 }
 ROLE_GOALS["issues"] = ROLE_GOALS["optimization"]
 # 中转偶尔以正常响应返回纯报错文本，不能把它送入下一路。
@@ -93,7 +94,9 @@ def scan_outbound(prompt: str) -> None:
             raise SystemExit(f"review: prompt 命中密钥形态 #{n}，已拒绝出站")
 
 
-def run(args: argparse.Namespace, root: Path) -> int:
+def run(args: argparse.Namespace, root: Path, *, client=None) -> int:
+    if client is None:
+        client = call_gemini
     request = Path(args.request).read_text("utf-8")
     material = Path(args.material).read_text("utf-8")
     questions = Path(args.questions).read_text("utf-8") if args.questions else ""
@@ -114,8 +117,8 @@ def run(args: argparse.Namespace, root: Path) -> int:
         base = f"{args.phase}-{role}-{stamp}"
         (outdir / f"{base}-prompt.md").write_text(prompt, "utf-8")
         for model in args.model.split(","):
-            output, rc = call_gemini(prompt, model, args.effort,
-                                     search=args.phase == "pre" and role == "research")
+            output, rc = client(prompt, model, args.effort,
+                                search=args.phase == "pre" and role == "research")
             if rc == 0 and output.strip() and output.strip() not in ERROR_REPLIES:
                 path = outdir / f"{base}-output.md"
                 path.write_text(output, "utf-8")
@@ -145,8 +148,9 @@ def load_env(path: Path) -> dict[str, str]:
     return env
 
 
-def call_gemini(prompt: str, model: str, effort: str, search: bool) -> tuple[str, int]:
-    env = load_env(KEY_FILE)
+def call_gemini(prompt: str, model: str, effort: str, search: bool, *,
+                key_file: Path = KEY_FILE) -> tuple[str, int]:
+    env = load_env(key_file)
     body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"maxOutputTokens": 65536,
                                  "thinkingConfig": {"thinkingLevel": effort}}}
@@ -240,9 +244,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main() -> int:
-    args = parse_args()
-    root = Path(__file__).resolve().parent.parent
-    return run(args, root)
+    return run(parse_args(), ROOT)
 
 
 if __name__ == "__main__":
