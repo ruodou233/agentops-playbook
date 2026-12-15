@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""tools/review.py 的 smoke test。
-
-只覆盖新链五步里能离线验证的部分：prompt 拼装、出站扫描、正文提取。
-真实派发、归档落盘与退出码透传由实跑验证，不在此处模拟中转。
-"""
+"""跨审离线回归测试。模拟模型调用，在临时目录验证分工、原文传递与归档。"""
 import importlib.machinery
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 review = importlib.machinery.SourceFileLoader(
@@ -40,16 +39,16 @@ class OutboundScan(unittest.TestCase):
 
 class PromptAssembly(unittest.TestCase):
     def test_contains_all_parts(self):
-        p = review.build_prompt(review.ROLE_GOALS["issues"], "需求X", "内容Y", "")
+        p = review.build_prompt(review.ROLE_GOALS["optimization"], "需求X", "内容Y", "")
         for expect in ("需求X", "内容Y"):
             self.assertIn(expect, p)
 
     def test_omits_empty_questions_section(self):
-        p = review.build_prompt(review.ROLE_GOALS["issues"], "a", "b", "")
+        p = review.build_prompt(review.ROLE_GOALS["optimization"], "a", "b", "")
         self.assertNotIn("定向问题", p)
 
     def test_includes_questions_when_given(self):
-        p = review.build_prompt(review.ROLE_GOALS["issues"], "a", "b", "只审第 3 节")
+        p = review.build_prompt(review.ROLE_GOALS["optimization"], "a", "b", "只审第 3 节")
         self.assertIn("定向问题", p)
         self.assertIn("只审第 3 节", p)
 
@@ -68,9 +67,9 @@ class PromptAssembly(unittest.TestCase):
 
     def test_each_role_carries_its_own_contract(self):
         """三路合同的关键要求与公开协议一致。"""
-        musts = {"issues": ("依据", "卡住实施", "偏离"),
-                 "simplification": ("过度设计", "多余"),
-                 "research": ("成熟设计", "架构", "不凭记忆编来源")}
+        musts = {"optimization": ("优化方案", "收益", "可行修法"),
+                 "simplification": ("保住目标", "取舍由主 Agent 决定"),
+                 "research": ("联网", "近期进展", "可追溯来源")}
         for role in review.ROLES:
             p = review.build_prompt(review.ROLE_GOALS[role], "需求", "材料", "")
             for must in musts[role]:
@@ -81,13 +80,79 @@ class PromptAssembly(unittest.TestCase):
         p = review.build_prompt(review.select_goal("post", "issues"), "需求", "材料", "")
         self.assertIn("只报缺口", p)
         self.assertIn("哪些承诺没兑现", p)
-        self.assertNotIn(review.ROLE_GOALS["issues"], p)
+        self.assertNotIn(review.ROLE_GOALS["optimization"], p)
 
     def test_pre_uses_role_contract(self):
         for role in review.ROLES:
             p = review.build_prompt(review.select_goal("pre", role), "需求", "材料", "")
             self.assertIn(review.ROLE_GOALS[role], p, role)
             self.assertNotIn(review.RECONCILE_GOAL, p, role)
+
+
+class ReviewFlow(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.archive = self.root / "cross-review/archive/sample"
+        self.argv = ["run", "--review-id", "sample", "--model", "offline"]
+        for key, text in (("request", "原始要求和改口"), ("material", "此前计划与原稿")):
+            self.add_file(key, text)
+
+    def add_file(self, key, text):
+        path = self.root / key
+        path.write_text(text, "utf-8")
+        self.argv.extend(["--" + key, str(path)])
+
+    def dispatch(self, reply, phase="pre", role="all"):
+        args = review.parse_args(self.argv + ["--phase", phase, "--role", role])
+        with patch.object(review, "call_gemini", side_effect=reply):
+            return review.run(args, self.root)
+
+    def test_parallel_then_simplification_keeps_originals(self):
+        outputs = {"optimization": "改进一\n\n完整代价", "research": "案例二\n## 检索来源\n出处",
+                   "simplification": "建议保留原方案"}
+        for role in outputs:
+            self.add_file(role + "-questions", "只问-" + role)
+        parallel = Barrier(2, timeout=5)
+
+        def reply(prompt, model, effort, search):
+            role = next(r for r in outputs if prompt.startswith(review.ROLE_GOALS[r]))
+            if role != "simplification":
+                parallel.wait()
+            self.assertEqual(search, role == "research")
+            for text in ("原始要求和改口", "此前计划与原稿"):
+                self.assertIn(text, prompt)
+            for r in outputs:
+                self.assertEqual("只问-" + r in prompt, r == role)
+            for r in ("optimization", "research"):
+                self.assertEqual(outputs[r] in prompt, role == "simplification")
+            return outputs[role], 0
+
+        self.assertEqual(self.dispatch(reply), 0)
+        for role, text in outputs.items():
+            path, = self.archive.glob(f"pre-{role}-*-output.md")
+            self.assertEqual(path.read_text("utf-8"), text)
+
+    def test_failed_research_never_reaches_simplification(self):
+        error_text = "I seem to be encountering an error. Can I try something else for you?"
+        for error in [("", 1), (error_text, 0)]:
+            def reply(prompt, model, effort, search):
+                return error if search else ("有效建议", 0)
+
+            with self.subTest(error=error):
+                self.assertNotEqual(self.dispatch(reply), 0)
+                self.assertFalse(list(self.archive.glob("pre-simplification-*")))
+                self.assertFalse(list(self.archive.glob("pre-research-*-output.md")))
+
+    def test_single_role_alias_and_post(self):
+        for phase, role, goal in [("pre", "issues", review.ROLE_GOALS["optimization"]),
+                                  ("post", "research", review.RECONCILE_GOAL)]:
+            reply = Mock(return_value=("已核对", 0))
+            self.assertEqual(self.dispatch(reply, phase, role), 0)
+            reply.assert_called_once()
+            self.assertTrue(reply.call_args.args[0].startswith(goal))
+            self.assertFalse(reply.call_args.kwargs["search"])
 
 
 class GeminiExtraction(unittest.TestCase):

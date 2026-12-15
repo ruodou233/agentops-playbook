@@ -17,15 +17,15 @@
 ### 1. 扫描
 
 1. 对话来源：`codex`（`~/.codex/sessions`、`~/.codex/archived_sessions`）、`claude`（`~/.claude/projects`）。用户已授权完整读取。
-2. 固定 `t0`（本轮开始时间），每个来源从自己的水位跑：
+2. 固定 `t0`（本轮开始时间），每个来源取自己的水位与 `t0-7d` 中较晚的时间为扫描起点。若截掉了更早的对话，在日报按来源列出未审计区间 `(原水位, 扫描起点]`，供按需补读。
 
    ```bash
-   /usr/bin/python3 "<repo>/automations/distill-scan.py" <水位> --until <t0> \
+   /usr/bin/python3 "<repo>/automations/distill-scan.py" <扫描起点> --until <t0> \
      --source <codex|claude> --output-dir <临时目录>
    ```
 
    水位在 `automations/state/audit-watermarks.md`。按分卷与原文定位阅读，关键词只作线索；量大时可派只读子代理分片读、只回结论。
-3. 先读完 `[t0-24h, t0]`，剩余预算从旧水位往后补。水位只推进到连续读完的位置；`t0 - 水位 > 7 天` 时直接抬到 `t0-7d`。
+3. 先读完扫描范围内最近 24 小时的对话，剩余预算从扫描起点往后补。水位只推进到从扫描起点连续读完的位置。
 4. 文档与代码：上一轮以来变更的文件及其引用邻域，范围是 `agent-memory.md`、`upgrade-audit.md`、本文件、`references/*.md`、`skills/*/SKILL.md` 及其脚本、`automations/`、`tools/`、`bin/`、`~/.claude/CLAUDE.md`、`~/.codex/AGENTS.md`。找不到上一轮日报作基线时做全量检查。改了代码或发现相关故障时，跑对应的测试。
 5. 每天的体检：只看改动会漏掉两类问题——没人碰过的文档之间的断引用，以及每次对话固定加载的上下文在悄悄变大。所以每轮跑 `/usr/bin/python3 tools/doc-lint.py --save`：
    - 看各平台常驻体量比上次涨了什么。新增或变长的 skill 描述，判断能否改成按需加载；WorkBuddy 系统消息变长，多半是升级把内置提示词加回来了，用 `skills/workbuddy-prompt-slim` 重放并 verify。
@@ -45,8 +45,7 @@
 按 `upgrade-audit.md`「谁能改什么」决定直接改、送审后改、还是进「待用户决定」。需要跨厂审查时，同一轮的几条合并成一份材料，按 `cross-review` 协议执行（模式与路数由该协议定义，本文不重复）：
 
 ```bash
-# 具体路数与参数见 cross-review skill 的「方案定稿前三路」
-python3 tools/review.py run --review-id <日期-主题> --phase pre --role <角色> \
+python3 tools/review.py run --review-id <日期-主题> --phase pre --role all \
   --request <请求.md> --material <材料.md>
 ```
 
@@ -54,4 +53,4 @@ python3 tools/review.py run --review-id <日期-主题> --phase pre --role <角�
 
 ### 4. 收尾
 
-更新水位（本机文件，不进 git）、写日报、按需发飞书、删临时目录。
+先写日报，再更新水位（本机文件，不进 git）、按需发飞书、删临时目录。
