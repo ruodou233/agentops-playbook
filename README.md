@@ -30,7 +30,7 @@ Agent 的记忆文件（偏好、约定）和 skill 会越写越臃肿，还会�
 | `mail-mcp/` | 只依赖标准库的邮件 MCP（IMAP/SMTP），给 Agent 收发信、取验证码；凭据读 `~/.config/agent-mail/credentials.json` |
 | `apple-stt/` | 用系统 Speech 框架做离线语音转写 |
 | `web-search/` | 命令行联网搜索 |
-| `review.py` | 跨厂商模型会审的调用器：把材料交给独立会话，取回结构化意见 |
+| `review.py` | [跨厂商会审](references/cross-review-ops.md)：按主审厂商分配 Claude、Gemini 和 GPT，独立优化和调研，再精简 |
 | `doc-lint.py` | 检查多份文档里的断引用、跨文件重复句和常驻上下文体积 |
 
 ### `references/` — 本机运维经验

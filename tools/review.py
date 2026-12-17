@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """review — 跨审最小链。
 
-拼 prompt → 出站密钥扫描 → 经省省AI 中转调 Gemini → 存 prompt/output → 透传退出码。
+拼 prompt → 出站密钥扫描 → 调用兼容网关 → 存 prompt/output → 透传退出码。
 
-审查模型只看得到拼好的 prompt。research 路开谷歌搜索，来源跳转链接解析成原始网址后附在正文末尾。
+审查模型只看得到拼好的 prompt。research 路启用搜索，来源跳转链接解析成原始网址后附在正文末尾。
 出站密钥扫描保留的理由是密钥出站后无法收回。
 
 用法：
@@ -37,6 +37,9 @@ KEY_FILE = Path(os.environ.get("CROSS_REVIEW_KEY_FILE", "~/.config/api-keys/your
 ROOT = Path(__file__).resolve().parent.parent
 # 偶发挂起不返回，到点退出后重跑。
 GEMINI_TIMEOUT = 600
+CLAUDE = os.getenv("CROSS_REVIEW_CLAUDE", "claude-opus-5-5")
+GPT = os.getenv("CROSS_REVIEW_GPT", "gpt-6.3-astra")
+GEMINI = os.getenv("CROSS_REVIEW_GEMINI", MODEL)
 
 # 出站密钥形态，只认高置信度。误判的代价是一次人工确认，漏判的代价是密钥离开本机。
 SECRET_PATTERNS = [
@@ -94,9 +97,84 @@ def scan_outbound(prompt: str) -> None:
             raise SystemExit(f"review: prompt 命中密钥形态 #{n}，已拒绝出站")
 
 
-def run(args: argparse.Namespace, root: Path, *, client=None) -> int:
+def routes(lead, phase):
+    if lead not in ("gpt", "claude", "gemini", "other"):
+        raise SystemExit("CROSS_REVIEW_LEAD 应为 gpt、claude、gemini 或 other")
+    optimize = GPT if lead == "claude" else CLAUDE
+    research = GPT if lead == "gemini" else GEMINI
+    simplify = GEMINI if lead == "gpt" else GPT
+    if phase == "post":
+        return {role: optimize for role in (*ROLES, "issues")}
+    return {"optimization": optimize, "issues": optimize,
+            "research": research, "simplification": simplify}
+
+
+def call_provider(prompt, model, effort, search, *, key_file=None):
+    key_file = key_file or KEY_FILE
+    if not model.startswith(("claude-", "gpt-")):
+        return call_gemini(prompt, model, effort, search=search, key_file=key_file)
+    config = load_env(key_file)
+    required = "TOKENSHENGSHENG_CLAUDE_KEY" if model.startswith("claude-") else "TOKENSHENGSHENG_GPT_KEY"
+    if not config.get(required):
+        sys.stderr.write(f"缺少 {required}，请检查网关配置。\n")
+        return "", 1
+    headers = {"Content-Type": "application/json"}
+    claude = model.startswith("claude-")
+    if claude:
+        if search:
+            sys.stderr.write("Claude 入口未启用搜索，调研请选 Gemini 或 GPT。\n")
+            return "", 1
+        endpoint = "/v1/messages"
+        headers.update({"x-api-key": config["TOKENSHENGSHENG_CLAUDE_KEY"],
+                        "anthropic-version": "2023-06-01"})
+        body = {"model": model, "max_tokens": 16384, "output_config": {"effort": effort},
+                "messages": [{"role": "user", "content": prompt}]}
+    else:
+        endpoint = "/v1/responses"
+        headers["Authorization"] = "Bearer " + config["TOKENSHENGSHENG_GPT_KEY"]
+        body = {"model": model, "input": prompt, "store": False,
+                "reasoning": {"effort": effort}}
+        if search:
+            body["tools"] = [{"type": "web_search"}]
+    request = urllib.request.Request(config["TOKENSHENGSHENG_BASE_URL"] + endpoint,
+                                     data=json.dumps(body).encode(), headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=GEMINI_TIMEOUT) as response:
+            data = json.load(response)
+    except urllib.error.HTTPError as error:
+        sys.stderr.write(f"{model} HTTP {error.code}\n")
+        return "", 1
+    except (OSError, ValueError) as error:
+        sys.stderr.write(f"{model} 请求失败：{type(error).__name__}\n")
+        return "", 1
+    if claude:
+        if data.get("stop_reason") not in ("end_turn", "stop_sequence"):
+            return "", 1
+        parts = [block["text"] for block in data.get("content", []) if block.get("type") == "text"]
+    else:
+        if data.get("status") != "completed":
+            return "", 1
+        blocks = [block for item in data.get("output", []) if item.get("type") == "message"
+                  for block in item.get("content", []) if block.get("type") == "output_text"]
+        parts = [block["text"] for block in blocks]
+        if search:
+            links = dict.fromkeys(note["url"] for block in blocks for note in block.get("annotations", [])
+                                  if note.get("type") == "url_citation" and note.get("url"))
+            if links and parts:
+                parts.append("## 检索来源\n" + "\n".join("- " + url for url in links))
+            else:
+                sys.stderr.write("GPT 调研未返回检索来源，外部证据需补查。\n")
+    output = "\n".join(parts).strip()
+    return output, 0 if output else 1
+
+
+def run(args: argparse.Namespace, root: Path, *, client=None, models_by_role=None) -> int:
     if client is None:
-        client = call_gemini
+        lead = os.getenv("CROSS_REVIEW_LEAD")
+        if lead and not args.explicit_model and args.model == MODEL and not os.getenv("CROSS_REVIEW_MODEL"):
+            models_by_role = routes(lead, args.phase)
+        multi = models_by_role or any(name.startswith(("gpt-", "claude-")) for name in args.model.split(","))
+        client = call_provider if multi else call_gemini
     request = Path(args.request).read_text("utf-8")
     material = Path(args.material).read_text("utf-8")
     questions = Path(args.questions).read_text("utf-8") if args.questions else ""
@@ -116,7 +194,8 @@ def run(args: argparse.Namespace, root: Path, *, client=None) -> int:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         base = f"{args.phase}-{role}-{stamp}"
         (outdir / f"{base}-prompt.md").write_text(prompt, "utf-8")
-        for model in args.model.split(","):
+        models = (models_by_role or {}).get(role, args.model)
+        for model in models.split(","):
             output, rc = client(prompt, model, args.effort,
                                 search=args.phase == "pre" and role == "research")
             if rc == 0 and output.strip() and output.strip() not in ERROR_REPLIES:
@@ -151,6 +230,9 @@ def load_env(path: Path) -> dict[str, str]:
 def call_gemini(prompt: str, model: str, effort: str, search: bool, *,
                 key_file: Path = KEY_FILE) -> tuple[str, int]:
     env = load_env(key_file)
+    if not env.get("TOKENSHENGSHENG_GEMINI_KEY"):
+        sys.stderr.write("缺少 TOKENSHENGSHENG_GEMINI_KEY，请检查网关配置。\n")
+        return "", 1
     body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"maxOutputTokens": 65536,
                                  "thinkingConfig": {"thinkingLevel": effort}}}
@@ -165,7 +247,7 @@ def call_gemini(prompt: str, model: str, effort: str, search: bool, *,
         with urllib.request.urlopen(req, timeout=GEMINI_TIMEOUT) as resp:
             data = json.load(resp)
     except urllib.error.HTTPError as e:
-        sys.stderr.write(f"review: 中转返回 HTTP {e.code}：{e.read().decode('utf-8', 'replace')[:500]}\n")
+        sys.stderr.write(f"review: 中转返回 HTTP {e.code}\n")
         return "", 1
     except OSError as e:  # 含 URLError、读超时、RemoteDisconnected
         sys.stderr.write(f"review: 调用失败或超过 {GEMINI_TIMEOUT} 秒（{e}），重跑一次通常即可\n")
@@ -238,6 +320,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     q.add_argument("--model", default=MODEL)
     q.add_argument("--effort", default=EFFORT_DEFAULT, choices=("low", "medium", "high"))
     args = p.parse_args(argv)
+    args.explicit_model = any(arg == "--model" or arg.startswith("--model=") for arg in (sys.argv[1:] if argv is None else argv))
     if args.phase == "post" and args.role == "all":
         q.error("--role all 仅用于 --phase pre，实施后验收为单路")
     return args

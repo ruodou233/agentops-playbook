@@ -7,7 +7,7 @@
 - WorkBuddy 定时任务「每日资讯简报」：在 WorkBuddy 界面里勾选型号
 - Claude 定时任务「每日升级审计」：跟桌面版默认模型
 - `~/.claude/settings.json` 的 `modelSettings.<model>.autoCompactWindow`：1M 窗口的模型默认在约 40 万 token 处自动压缩，这个键把它抬到 1000000。换模型时不补这一条会悄悄退回 40 万，表现为「明明有 1M 却很早开始压缩」
-- `tools/review.py`：`MODEL` / `EFFORT_DEFAULT`
+- `tools/review.py`：`MODEL`、`CLAUDE`、`GPT`、`GEMINI`、`routes` 和 `EFFORT_DEFAULT`；配置见 [跨审说明](cross-review-ops.md)。
 - `bin/claude-review`：`MODEL` / `REVIEW_EFFORT`
 - `~/.codex/config.toml`：Codex 全局默认
 - `references/cross-review-ops.md`：Codex 备用审查命令里的 `-m`

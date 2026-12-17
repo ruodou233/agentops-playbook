@@ -15,7 +15,32 @@ python3 tools/review.py run --phase post --review-id check-01 \
 
 单路补审可将 `all` 换成 `optimization`（旧名 `issues`）、`research` 或 `simplification`。离线测试用 `python3 -B -m unittest discover -s tools/tests -p test_review.py`。
 
-## Gemini 审查位
+## 按主审厂商分工
+
+默认只用 Gemini。要启用跨厂分工，先在仓库外的配置文件填写同一可信兼容网关的根地址和各组所需的密钥。请求会把送审材料交给所选服务，示例中的占位符请自行替换。
+
+```ini
+TOKENSHENGSHENG_BASE_URL=https://gateway.example.invalid
+TOKENSHENGSHENG_GEMINI_KEY=<Gemini 分组>
+TOKENSHENGSHENG_CLAUDE_KEY=<Claude 分组>
+TOKENSHENGSHENG_GPT_KEY=<GPT 分组>
+```
+
+```bash
+CROSS_REVIEW_LEAD=gpt python3 tools/review.py run --phase pre --role all \
+  --review-id plan-02 --request request.md --material material.md
+```
+
+| CROSS_REVIEW_LEAD（主审） | 优化或事后对账 | 调研 | 精简 |
+|---|---|---|---|
+| gpt | Claude | Gemini | Gemini |
+| claude | GPT | Gemini | GPT |
+| gemini | Claude | GPT | GPT |
+| other | Claude | Gemini | GPT |
+
+Claude 走 Messages，GPT 走 Responses。按网关支持的型号设置环境变量 `CROSS_REVIEW_CLAUDE`、`CROSS_REVIEW_GPT`、`CROSS_REVIEW_GEMINI`（型号分别以 claude-、gpt-、gemini- 开头）。`--model` 或 `CROSS_REVIEW_MODEL` 用于统一指定型号，覆盖分工。联网调研只用 Gemini 或 GPT，检查输出是否有可核实来源。分工按所选型号判断，不证明中转实际路由。
+
+## Gemini 单独使用
 
 配置文件默认是 `~/.config/api-keys/your-upstream.env`，也可以用环境变量 `CROSS_REVIEW_KEY_FILE` 指向自己的文件。每行一个 `名称=值`，`TOKENSHENGSHENG_BASE_URL` 填服务根地址，`TOKENSHENGSHENG_GEMINI_KEY` 填密钥。服务需支持 Gemini 原生接口 `/v1beta/models/{model}:generateContent`。按服务支持的型号设置 `CROSS_REVIEW_MODEL` 或传入 `--model`。
 

@@ -206,6 +206,35 @@ class GeminiExtraction(unittest.TestCase):
         self.assertEqual(review.extract_gemini({}), ("", ""))
 
 
+class ProviderRoutes(unittest.TestCase):
+    def test_excludes_lead(self):
+        for lead in ("claude", "gpt", "gemini"):
+            for phase in ("pre", "post"):
+                routes = review.routes(lead, phase)
+                for models in routes.values():
+                    self.assertFalse(any(model.startswith(lead + "-") for model in models.split(",")))
+
+    def test_provider_requests(self):
+        import json
+        config = {"TOKENSHENGSHENG_BASE_URL": "https://example.invalid",
+                  "TOKENSHENGSHENG_CLAUDE_KEY": "dummy-a", "TOKENSHENGSHENG_GPT_KEY": "dummy-b"}
+        responses = [
+            {"stop_reason": "end_turn", "content": [{"type": "text", "text": "ok"}]},
+            {"status": "completed", "output": [{"type": "message", "content": [
+                {"type": "output_text", "text": "ok", "annotations": [
+                    {"type": "url_citation", "url": "https://example.invalid/source"}]}]}]},
+        ]
+        with patch.object(Path, "read_text", return_value="\n".join(f"{key}={value}" for key, value in config.items())), patch(
+                "urllib.request.urlopen", side_effect=[io.BytesIO(json.dumps(item).encode()) for item in responses]
+        ) as send:
+            self.assertEqual(review.call_provider("test", review.CLAUDE, "low", False), ("ok", 0))
+            self.assertIn("https://example.invalid/source", review.call_provider("test", review.GPT, "low", True)[0])
+        claude, gpt = [call.args[0] for call in send.call_args_list]
+        self.assertEqual(claude.get_header("X-api-key"), "dummy-a")
+        self.assertEqual(gpt.get_header("Authorization"), "Bearer dummy-b")
+        self.assertEqual(json.loads(gpt.data)["tools"], [{"type": "web_search"}])
+
+
 class ArchiveNaming(unittest.TestCase):
     def test_timestamp_has_microseconds(self):
         """同角色一秒内重跑两次会覆盖归档，属永久丢失，故时间戳到微秒。"""
