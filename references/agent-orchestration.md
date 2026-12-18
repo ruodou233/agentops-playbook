@@ -22,11 +22,17 @@
 
 ### 子代理边界要清楚
 
-每个子代理任务书写清：
+复制下面这段，填好后保存为 `任务书.md`。用 [agent-call](../tools/agent-call/README.md#后台任务) 派工时，先确认对方能读取这份文件。
 
-- 目标与边界；
-- 交付与验收标准；
-- 必要权限与证据位置。
+```text
+目标：要解决谁的什么问题，怎样算完成？
+原始需求：附原话、补充和最后确认的变动。
+工作范围：允许读取哪些材料、改哪些文件？哪些操作需要另行确认？
+现状与依据：给出可访问的资料和已验证事实。将推测单列。
+分工：谁负责哪一部分？需要哪些工具、模型和推理档位？
+验收：给一个应当成功的例子，再给一个必须拦截的例子。
+交付：说明结果、验证证据、未解决的问题和文件位置。
+```
 
 产物大时让子代理边做边分段写入文件。
 
@@ -77,7 +83,7 @@ dsh 的用户级指令根是 `~/.dsh` 和 `~/.agents`，两处的 `AGENTS.md` �
 
 MCP 在 `~/.dsh/profiles/<profile>/cordis.patch.yml` 末尾用 `@deepseek-ai/dsh-mcp-client` 加一段，改完重启 dsh 生效；`dsh --profile headless --dump-config` 能看合并结果（desktop profile 由桌面应用独占，CLI 不能 dump，只能看 headless）。headless profile 默认关掉账号插件、不带桌面版登录态；`agent-call` 用 `--patch` 切到 deepseek-account，复用 `~/.dsh/.credentials.yaml` 里桌面版的登录票据。
 
-`dsh headless --session-id` 续不了桌面版的会话（桌面 Host 持有会话写锁，「标准」预设的会话也不支持一次性入口）。要往桌面版开着的会话发消息，用 `agent-call dsh --session <id>`，走桌面 Host 的本机 `/api`，见 skill `agent-call`。
+要继续 DeepSeek 桌面版的现有对话，见 [agent-call 会话选择](../tools/agent-call/README.md#选择会话)。
 
 ## Skill 结构原则
 

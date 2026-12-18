@@ -4,13 +4,7 @@
 
 这份仓库是从作者自己那套私有 Agent 工作台里挑出来的可公开部分：**只留方法、脚本和踩坑结论**，个人路径、账号、设备信息和内部项目细节都已替换成占位符。想照抄的话，把 `you`、`<占位>` 换成你自己的即可。
 
-## 第一次来，从一份共用记忆开始
-
-想让新开的对话也记得“问我怎么改时先给方案”，可以先试一条规则，再考虑接入其他 Agent。
-
-1. 看 [agent-memory.example.md](agent-memory.example.md)，挑你愿意长期保留的偏好。
-2. 跟着 [接入指南](references/getting-started.md) 在 Mac 上建立私人副本，验证新会话是否读到规则。已有配置可以手动合并。
-3. 需要另一个助手帮忙时，看 [Agent 互调](references/agent-call.md)。重要方案定稿前，用 [三路会审](references/cross-review-ops.md) 分别做优化、调研和精简。
+第一次用，先挑一条[共用偏好](agent-memory.example.md)，再按[接入指南](references/getting-started.md)验证新对话能否读到它。已有配置可以手动合并。
 
 ## 里面有什么
 
@@ -33,18 +27,17 @@ Agent 的记忆文件（偏好、约定）和 skill 会越写越臃肿，还会�
 | 工具 | 用途 |
 |---|---|
 | `agent-chrome/` | 起一个 Agent 专用 Chrome（独立 profile，`127.0.0.1:9223`），复用日常 Chrome 的登录态，按站点维护自己的登录；解决「远程调试每次都要用户点允许」的老问题 |
-| `agent-call/` | 在本机不同 Agent CLI 之间派活：一次性会话、任务书文件、续聊线程、后台 runId 收结果 |
-| `docs-backup/` | 把 `~/Documents` 里的文字与代码每天推到私有 git 仓，媒体和第三方代码按规则排除；Swift 单文件，launchd 常驻 |
+| [`agent-call/`](tools/agent-call/README.md) | 在不同命令行客户端之间派活、续聊、后台收结果 |
+| [`docs-backup/`](tools/docs-backup/README.md) | 把 `~/Documents` 里的文字与代码每天推到私有 git 仓，媒体和第三方代码按规则排除；Swift 单文件，launchd 常驻 |
 | `mail-mcp/` | 只依赖标准库的邮件 MCP（IMAP/SMTP），给 Agent 收发信、取验证码；凭据读 `~/.config/agent-mail/credentials.json` |
 | `apple-stt/` | 用系统 Speech 框架做离线语音转写 |
 | `web-search/` | 命令行联网搜索 |
-| `review.py` | [跨厂商会审](references/cross-review-ops.md)：按主审厂商分配 Claude、Gemini 和 GPT，独立优化和调研，再精简 |
+| `review.py` | [三路跨厂商会审](references/cross-review-ops.md)：按主审厂商分配 Claude、Gemini 和 GPT，独立优化和调研，再精简 |
 | `doc-lint.py` | 检查多份文档里的断引用、跨文件重复句和常驻上下文体积 |
 
 ### `references/` — 本机运维经验
 
-- `agent-orchestration.md`：多个 Agent 分工跑长任务时的派活、并行和收尾约定
-- `cross-review-ops.md`：把会审协议落到本机 CLI 上的具体命令与模型档位
+- [`agent-orchestration.md`](references/agent-orchestration.md#子代理边界要清楚)：多个 Agent 分工跑长任务时的派活、并行和收尾约定
 - `model-pins.md`：换模型时该改哪几处，以及「看到的型号不等于实际发出的型号」这类路由坑
 - `dsh-外部控制调研.md`：外部程序控制桌面 Agent 的几条路线对比
 - `document-export.md`：本地文档转 PDF / 图片的命令
