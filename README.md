@@ -4,6 +4,14 @@
 
 这份仓库是从作者自己那套私有 Agent 工作台里挑出来的可公开部分：**只留方法、脚本和踩坑结论**，个人路径、账号、设备信息和内部项目细节都已替换成占位符。想照抄的话，把 `you`、`<占位>` 换成你自己的即可。
 
+## 第一次来，从一份共用记忆开始
+
+想让新开的对话也记得“问我怎么改时先给方案”，可以先试一条规则，再考虑接入其他 Agent。
+
+1. 看 [agent-memory.example.md](agent-memory.example.md)，挑你愿意长期保留的偏好。
+2. 跟着 [接入指南](references/getting-started.md) 在 Mac 上建立私人副本，验证新会话是否读到规则。已有配置可以手动合并。
+3. 需要另一个助手帮忙时，看 [Agent 互调](references/agent-call.md)。重要方案定稿前，用 [三路会审](references/cross-review-ops.md) 分别做优化、调研和精简。
+
 ## 里面有什么
 
 ### `upgrade-audit.md` — 记忆与规则的升级审计方法论

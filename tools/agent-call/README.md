@@ -9,7 +9,7 @@ agent-call claude "任务"     # Claude Code（claude -p）
 agent-call codex  "任务"     # Codex（codex exec）
 ```
 
-完整用法见 skill [`agent-call`](../../skills/agent-call/SKILL.md)，本文件只记实现上的坑。
+常用命令和任务书见 [Agent 互调指南](../../references/agent-call.md)，本文件只记实现上的坑。
 
 ## `--session` 怎么发进桌面版会话
 
