@@ -70,22 +70,26 @@ class PromptAssembly(unittest.TestCase):
         self.assertIn(args.role, review.ROLES)
 
     def test_each_role_carries_its_own_contract(self):
-        """三路合同的关键要求与公开协议一致。"""
-        musts = {"optimization": ("优化方案", "收益", "可行修法"),
-                 "simplification": ("精简后靠什么实现", "可能损失什么", "强模型亲做与委派时的 Token 用量",
-                                    "上下文、交接、复核和返工", "产品体验与审美", "由主 Agent 决定"),
-                 "research": ("联网", "近期进展", "可追溯来源")}
+        """每路使用各自完整的职责，同一份材料不串入其他角色的指令。"""
         for role in review.ROLES:
-            p = review.build_prompt(review.ROLE_GOALS[role], "需求", "材料", "")
-            for must in musts[role]:
-                self.assertIn(must, p, (role, must))
+            goal = review.select_goal("pre", role)
+            self.assertEqual(goal, review.ROLE_GOALS[role])
+            self.assertTrue(goal.strip())
+            p = review.build_prompt(goal, "需求", "材料", "本路问题")
+            self.assertTrue(p.startswith(goal + review.SHARED_RULE))
+            self.assertIn("本路问题", p)
+            for other in review.ROLES:
+                if other != role:
+                    self.assertNotIn(review.ROLE_GOALS[other], p)
 
     def test_post_uses_reconcile_contract(self):
-        """post 只做对账，不能同时套上 pre 的角色合同。"""
-        p = review.build_prompt(review.select_goal("post", "issues"), "需求", "材料", "")
-        self.assertIn("只报缺口", p)
-        self.assertIn("哪些承诺没兑现", p)
-        self.assertNotIn(review.ROLE_GOALS["optimization"], p)
+        """验收对照已确认的要求，不进入任一定稿前角色。"""
+        for role in (*review.ROLES, "issues"):
+            p = review.build_prompt(review.select_goal("post", role), "需求", "材料", "")
+            self.assertTrue(p.startswith(review.RECONCILE_GOAL + review.SHARED_RULE))
+            self.assertIn("用户最终确认", p)
+            self.assertIn("交付与证据", p)
+            self.assertNotIn(review.ROLE_GOALS[role], p)
 
     def test_pre_uses_role_contract(self):
         for role in review.ROLES:

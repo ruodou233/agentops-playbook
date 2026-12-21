@@ -4,19 +4,19 @@
 
 这份仓库是从作者自己那套私有 Agent 工作台里挑出来的可公开部分：**只留方法、脚本和踩坑结论**，个人路径、账号、设备信息和内部项目细节都已替换成占位符。想照抄的话，把 `you`、`<占位>` 换成你自己的即可。
 
-第一次用，先挑一条[共用偏好](agent-memory.example.md)，再按[接入指南](references/getting-started.md)验证新对话能否读到它。已有配置可以手动合并。
+共享偏好、升级审计原则和每日审计合同沿用作者本机正文，个人收件标识已替换为占位符。文中的“我”和“本机”指作者环境。示例里的授权不会转移到你的设备。\n\n第一次用，先挑一条[共用偏好](agent-memory.example.md)，再按[接入指南](references/getting-started.md)验证新对话能否读到它。已有配置可以手动合并。
 
 ## 里面有什么
 
 ### `upgrade-audit.md` — 记忆与规则的升级审计方法论
 
-Agent 的记忆文件（偏好、约定）和 skill 会越写越臃肿，还会互相矛盾。这份是定期体检的判断标准：什么该写进长期记忆、什么只留在当次任务、哪些属于「防御默认不加」的反模式、谁能改什么。配套的自动化在 `automations/`。
+Agent 的记忆文件（偏好、约定）和 skill 会越写越臃肿，还会互相矛盾。这份是定期体检的判断标准：什么该写进长期记忆、什么只留在当次任务、怎样判断保留或替换、谁能改什么。配套的自动化在 `automations/`。
 
 ### `automations/` — 定时流水线
 
 | 内容 | 说明 |
 |---|---|
-| `audit-pipeline.md` | 每日升级审计的执行合同：扫当天对话、判断、改文档、跑测试、写日报，靠水位衔接，一天一轮 |
+| `audit-pipeline.md` | 本机日审合同。作者环境的 audit_runner.py、audit_material.py 和通知设置未随示例分发。可参考下方扫描器自行接入 |
 | `distill-scan.py` | 把 Codex / Claude Code 的会话记录按时间窗口导出成可读文本，供审计和复盘用；带测试 |
 | `polymarket-watch/` | 每日资讯简报的完整采集套件：Polymarket 盘口、App Store 六榜、HN / Reddit / GitHub / HF / V2EX 社区热度、MOD 平台热门，全部免 key，带 fixture 测试与两阶段提交 |
 
