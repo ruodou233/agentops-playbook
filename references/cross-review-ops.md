@@ -15,6 +15,10 @@ python3 tools/review.py run --phase post --review-id check-01 \
 
 单路补审可将 `all` 换成 `optimization`（旧名 `issues`）、`research` 或 `simplification`。离线测试用 `python3 -B -m unittest discover -s tools/tests -p test_review.py`。
 
+## 共用执行器
+
+单独运行此仓库的脚本使用跨审。显式 `--mode cross` 时，定稿前默认完整三路。原来没有模式参数的命令保留原义。`--mode internal` 由本机适配层提供原生模型客户端和角色分工，未接入时直接报缺口，不自动发送到跨审供应商。两种模式复用同一套材料、角色、执行顺序和归档。`-calls.json` 记录请求模式、型号、推理档与结果。
+
 ## 按主审厂商分工
 
 默认只用 Gemini。要启用跨厂分工，先在仓库外的配置文件填写同一可信兼容网关的根地址和各组所需的密钥。请求会把送审材料交给所选服务，示例中的占位符请自行替换。

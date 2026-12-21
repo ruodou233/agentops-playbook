@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""review — 跨审最小链。
+"""review — 会审共用执行器。公开入口默认跨审，内审由本机适配层注入原生客户端。
 
 拼 prompt → 出站密钥扫描 → 调用兼容网关 → 存 prompt/output → 透传退出码。
 
@@ -23,9 +23,11 @@ import sys
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 
+CURRENT_CALL = ContextVar("review_call", default=None)
 ROLES = ("optimization", "research", "simplification")
 # 按顺序尝试，前一个调不通再换下一个：Neon 综合与编程评测略高于 Carbon、速度约两倍，
 # 但本机令牌分组未必开放 Neon，所以退到 Carbon。传 --model 单个型号即只用它。
@@ -168,7 +170,10 @@ def call_provider(prompt, model, effort, search, *, key_file=None):
     return output, 0 if output else 1
 
 
-def run(args: argparse.Namespace, root: Path, *, client=None, models_by_role=None) -> int:
+def run(args: argparse.Namespace, root: Path, *, client=None, models_by_role=None,
+        research_summary=None) -> int:
+    if args.mode == "internal" and (client is None or not models_by_role):
+        raise SystemExit("内审需要从本机入口调用，未配置原生客户端，不会改用跨审。")
     if client is None:
         lead = os.getenv("CROSS_REVIEW_LEAD")
         if lead and not args.explicit_model and args.model == MODEL and not os.getenv("CROSS_REVIEW_MODEL"):
@@ -190,15 +195,35 @@ def run(args: argparse.Namespace, root: Path, *, client=None, models_by_role=Non
         extra = specific.get("optimization" if role == "issues" else role, "")
         prompt = build_prompt(select_goal(args.phase, role), request, material,
                               "\n\n".join(filter(None, (questions, extra))), prior)
+        if prior and research_summary:
+            # The checked, archived and transmitted text must be identical.
+            prompt += "\n" + research_summary() + "\n"
         scan_outbound(prompt)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         base = f"{args.phase}-{role}-{stamp}"
         (outdir / f"{base}-prompt.md").write_text(prompt, "utf-8")
-        models = (models_by_role or {}).get(role, args.model)
+        models = models_by_role[role] if args.mode == "internal" else (models_by_role or {}).get(role, args.model)
+        search = args.phase == "pre" and role == "research"
+        calls = []
         for model in models.split(","):
-            output, rc = client(prompt, model, args.effort,
-                                search=args.phase == "pre" and role == "research")
-            if rc == 0 and output.strip() and output.strip() not in ERROR_REPLIES:
+            # Context-local to each worker. Do not record prompt bodies or credentials here.
+            call = {"mode": args.mode, "role": "reconcile" if args.phase == "post" else role,
+                    "model": model if re.fullmatch(r"[\w.:/-]{1,100}", model) else None,
+                    "effort": args.effort, "search": search, "prompt_file": base + "-prompt.md",
+                    "ok": False}
+            if args.mode == "internal":
+                call["selection"] = ("explicit" if args.explicit_model else
+                                     "post-default" if args.phase == "post" else "native-most-capable")
+            calls.append(call)
+            token = CURRENT_CALL.set(call)
+            try:
+                output, rc = client(prompt, model, args.effort, search=search)
+                call["ok"] = rc == 0 and bool(output.strip()) and output.strip() not in ERROR_REPLIES
+            finally:
+                CURRENT_CALL.reset(token)
+                (outdir / f"{base}-calls.json").write_text(
+                    json.dumps(calls, ensure_ascii=False, indent=2) + "\n", "utf-8")
+            if call["ok"]:
                 path = outdir / f"{base}-output.md"
                 path.write_text(output, "utf-8")
                 sys.stderr.write(f"review: {role} 审查型号 {model}\n")
@@ -309,7 +334,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     q = sub.add_parser("run")
     q.add_argument("--review-id", required=True)
     q.add_argument("--phase", required=True, choices=("pre", "post"))
-    q.add_argument("--role", default=ROLES[0], choices=(*ROLES, "issues", "all"),
+    q.add_argument("--mode", choices=("cross", "internal"),
+                   help="cross 跨审；internal 需要本机原生客户端。省略时兼容旧命令")
+    q.add_argument("--role", choices=(*ROLES, "issues", "all"),
                    help="all 一次发起三路，issues 为 optimization 的旧名")
     q.add_argument("--request", required=True)
     q.add_argument("--material", required=True)
@@ -317,10 +344,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     for role in ROLES:
         q.add_argument(f"--{role}-questions", help=f"仅给 {role} 的问题文件")
     q.add_argument("--diff")
-    q.add_argument("--model", default=MODEL)
+    q.add_argument("--model")
     q.add_argument("--effort", default=EFFORT_DEFAULT, choices=("low", "medium", "high"))
     args = p.parse_args(argv)
-    args.explicit_model = any(arg == "--model" or arg.startswith("--model=") for arg in (sys.argv[1:] if argv is None else argv))
+    args.explicit_model = args.model is not None
+    # Explicit requests for a complete review do not change the legacy no-mode CLI.
+    if not args.role:
+        args.role = "all" if args.mode and args.phase == "pre" else ROLES[0]
+    args.mode = args.mode or "cross"
+    if not args.explicit_model and args.mode == "cross":
+        args.model = MODEL
+    if args.mode == "internal" and args.explicit_model and not re.fullmatch(r"gpt-[A-Za-z0-9._-]+", args.model):
+        q.error("内审只能显式指定一个原生 GPT 型号")
+    if not args.review_id.strip() or args.review_id in (".", "..") or "/" in args.review_id or "\\" in args.review_id:
+        q.error("review-id 请使用单一目录名")
     if args.phase == "post" and args.role == "all":
         q.error("--role all 仅用于 --phase pre，实施后验收为单路")
     return args
