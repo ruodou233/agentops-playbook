@@ -26,12 +26,9 @@ EXTRA_FILES = [HOME / ".claude/CLAUDE.md", HOME / ".codex/AGENTS.md"]
 SKIP_PREFIXES = ()
 # 这份本来就记录已删除的东西，不查断路径。
 HISTORY_DOCS = ("references/audit-triage.md",)
-# 这几个路径本来就不在本机，或要运行时才生成；每天报出来只会让审计重复写一遍「误报」。
-NOT_LOCAL_PATHS = (
-    "~/apps/peiliao",                 # 陪聊服务，在 Mac mini 上
-    "~/.free-token-eggs-links.json",  # free-token-eggs 运行时写入
-    "~/Documents/竞对监控",            # zhangfen-daily 的 watch.mjs 运行时创建
-)
+# 本机忽略清单每行一条原始路径，保留 ~，无需引号。
+IGNORE_FILE = HOME / ".config/agentops/doc-lint-ignore"
+NOT_LOCAL_PATHS = set(IGNORE_FILE.read_text().splitlines()) if IGNORE_FILE.is_file() else set()
 
 MIN_SENTENCE = 30
 PATH_EXT = re.compile(r"\.(md|py|sh|json|jsonl|jq|mjs|plist|ya?ml|txt|tpl)$")
@@ -114,7 +111,7 @@ def broken_paths(files):
 
 
 def codex_disabled_skills():
-    """~/.codex/config.toml 里按路径停用的 skill（如 ChatCut 那批），Codex 不加载，不计入常驻。"""
+    """~/.codex/config.toml 里按路径停用的 skill，Codex 不加载，不计入常驻。"""
     cfg = HOME / ".codex/config.toml"
     if not cfg.is_file():
         return set()
@@ -137,15 +134,121 @@ def skill_descriptions(root, disabled=frozenset()):
     return sizes
 
 
-def workbuddy_system_chars():
+WB_ITEM = "WorkBuddy 最近一次系统消息"
+
+
+def mode_warnings(report):
+    """按已核对版本比较静态入口。运行时来源未知，缺口提醒复核，不改变 verify 退出码。"""
+    if report["version"] != "5.13.2":
+        return "新版本模式待核"
+    modes = report["modes"]
+    warnings = []
+    for mode in ("ask", "plan", "craft", "expert"):
+        entries = modes[mode]
+        common = {"files", "mode"} | ({"read_only"} if mode == "ask" else {"skills", "install"})
+        for source, prefix, separator in (("应用包", "bundle/resources/plugins/workbuddy-builtin/", "/"),
+                                           ("缓存", "cache/", "-")):
+            for kind in ("work", "code", "design"):
+                key = f"{prefix}welcomemode{separator}{kind}/prompt.tpl"
+                expected = common | {"design_tools" if kind == "design" else "tools"}
+                if not expected.issubset(entries.get(key, {}).get("present", [])):
+                    warnings.append(source + "入口待核")
+                    break
+        if mode != "plan":
+            key = f"bundle/resources/templates/workbuddy-{mode}-coding-prompt.tpl"
+            if not {"ClawMemory_2", "ClawMemory_3"}.issubset(entries.get(key, {}).get("present", [])):
+                warnings.append("编码记忆占位待核")
+    plan = report.get("plan_guard") or {}
+    guard = modes["plan"].get("prompt:system-reminder-planmode", {})
+    if (not plan.get("checked") or plan.get("with_guard") != plan["checked"]
+            or "plan_guard" not in guard.get("present", []) + guard.get("conditional", [])):
+        warnings.append(f"计划权限提示待核（{plan.get('with_guard', 0)}/{plan.get('checked', 0)}）")
+    return "、".join(dict.fromkeys(warnings))
+
+
+def workbuddy_health():
+    """一次 verify 同时取校验结果和样本。失败也可能带有完整的检查报告。"""
     slim = REPO / "skills/workbuddy-prompt-slim/scripts/slim.py"
     profile = REPO / "tools/workbuddy-slim-profile"
-    if not slim.is_file():
-        return None
-    r = subprocess.run(["/usr/bin/python3", str(slim), "verify", "--profile", str(profile)],
-                       capture_output=True, text=True)
-    m = re.search(r"系统消息 \d+ 条，共 (\d+) 字符", r.stdout)
-    return int(m.group(1)) if m else None
+    if not slim.is_file() or not profile.is_dir():
+        return {"notice": "检查脚本或配置目录缺失，运行效果未知"}
+    try:
+        r = subprocess.run(["/usr/bin/python3", str(slim), "verify", "--profile", str(profile), "--json"],
+                           capture_output=True, text=True, timeout=360)
+    except subprocess.TimeoutExpired:
+        return {"notice": "检查超时，运行效果未知"}
+    except (OSError, UnicodeError) as e:
+        return {"notice": f"检查异常（{type(e).__name__}），运行效果未知"}
+    if r.returncode not in (0, 1):
+        return {"notice": f"检查异常退出 {r.returncode}，运行效果未知"}
+    try:
+        d = json.loads(r.stdout)
+        if d["schema"] != 1 or bool(d["failures"]) != bool(r.returncode):
+            raise ValueError()
+        comp, req, cfg, sample = d["compile"], d["required"], d["config"], d["sample"]
+        total, failed, broken = comp["total"], comp["failed"], comp["broken_includes"]
+        pending, missing, unreviewed = cfg["pending"], len(cfg["missing"]), len(cfg["unreviewed"])
+        lost = req["missing"]
+        if not all(type(n) is int and n >= 0 for n in (total, failed, broken, pending, req["total"])):
+            raise ValueError()
+        if comp["engine"] == "nunjucks" and total:
+            check = f"编译失败 {failed}/{total}" if failed else f"编译通过 {total} 段"
+        else:
+            check = f"未完成编译（标签检查 {total} 段，失败 {failed}）"
+        if broken:
+            check += f"，引用缺失 {broken}"
+        required = f"必需项缺 {len(lost)}/{req['total']}"
+        if lost:
+            required += "（" + "、".join(lost[:3])[:60] + "）"
+        mode_note = mode_warnings(d)
+        state = {"version": d["version"], "exit": r.returncode, "modified_at": d["modified_at"]}
+        reasons = []
+        if sample is None:
+            reasons.append("无样本")
+        else:
+            state.update(sample_at=sample["started_at"], complete_at=sample["latest_complete_at"])
+            if sample["stale"] is True:
+                reasons.append("早于修改")
+            elif sample["stale"] is not False or not sample["started_at"] or not d["modified_at"]:
+                reasons.append("时间未知")
+            if sample["truncated"] is not False:
+                reasons.append("截断")
+            chars = sample["system_chars"]
+            if type(chars) is not int or chars <= 0:
+                reasons.append("无有效系统消息")
+        if reasons:
+            runtime = "运行效果未知（" + "、".join(reasons) + "）"
+        elif sample["marker_hits"]:
+            runtime = "新样本命中原版特征"
+        else:
+            runtime = "有完整新样本"
+        if (r.returncode or failed or broken or not total or comp["engine"] != "nunjucks"
+                or lost or not req["total"] or pending or missing or unreviewed or mode_note or reasons or sample["marker_hits"]):
+            state["notice"] = (f"{d['version'] or '版本未知'} 校验退出 {r.returncode}，{check}，{required}，"
+                               f"{pending} 个待写对象，{missing} 个目标缺失，{unreviewed} 项未审，{runtime}")
+            if mode_note:
+                state["notice"] += "，" + mode_note
+        if "notice" not in state:
+            state["baseline"] = {"chars": chars, "at": sample["started_at"]}
+        return state
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return {"notice": f"无有效结构化结果（退出 {r.returncode}），运行效果未知"}
+
+
+def report_workbuddy(wb, prev):
+    # 旧版快照只留了数字，无法分辨旧样本与新样本，从第一条有时间的证据建立基线。
+    last = prev.get("workbuddy", {})
+    if "baseline" not in wb and "baseline" in last:
+        wb["baseline"] = last["baseline"]
+    notice = wb.get("notice")
+    if notice:
+        # 审计入口只转交缩进的子项。同一异常在完整日志留痕，有新证据时再转交。
+        changed = any(wb.get(k) != last.get(k) for k in ("notice", "sample_at", "complete_at", "modified_at"))
+        prefix = "  - " if changed else "- "
+        when = f"；最近生成 {wb['sample_at']}" if wb.get("sample_at") else ""
+        print(f"{prefix}WorkBuddy {notice}{when}")
+    elif last.get("notice"):
+        print("  - WorkBuddy 校验已恢复，已有完整新样本")
 
 
 def resident_load():
@@ -164,10 +267,10 @@ def resident_load():
         sizes = skill_descriptions(root, disabled)
         items[name] = sum(sizes.values())
         skills[name] = sizes
-    wb = workbuddy_system_chars()
-    if wb is not None:
-        items["WorkBuddy 最近一次系统消息"] = wb
-    return items, skills
+    wb = workbuddy_health()
+    if "baseline" in wb:
+        items[WB_ITEM] = wb["baseline"]["chars"]
+    return items, skills, wb
 
 
 def last_snapshot():
@@ -185,13 +288,15 @@ def main():
     files = scope_files()
 
     print(f"# 文档体检 {dt.date.today()}（{len(files)} 个文件）\n")
-    items, skills = resident_load()
+    items, skills, wb = resident_load()
     prev = last_snapshot() or {}
     print("## 每次对话常驻体量（字符）\n")
     if prev:
         print(f"对比上次记录 {prev['date']}\n")
     for k, v in items.items():
         old = prev.get("items", {}).get(k)
+        if k == WB_ITEM:
+            old = prev.get("workbuddy", {}).get("baseline", {}).get("chars")
         n = f"（{len(skills[k])} 个）" if k in skills else ""
         print(f"- {k}{n}: {v}" + ("" if old is None else f"（{v - old:+d}）"))
         before = prev.get("skills", {}).get(k)
@@ -201,6 +306,7 @@ def main():
                 if a != b:
                     print(f"  - {name}: {'新增' if a is None else a} -> {'已移除' if b is None else b}")
 
+    report_workbuddy(wb, prev)
     broken = broken_paths(files)
     print(f"\n## 指向不存在路径的引用：{len(broken)} 处\n")
     for loc, c in broken:
@@ -215,7 +321,7 @@ def main():
     if args.save:
         STATE.parent.mkdir(parents=True, exist_ok=True)
         with STATE.open("a") as f:
-            f.write(json.dumps({"date": str(dt.date.today()), "items": items, "skills": skills}, ensure_ascii=False) + "\n")
+            f.write(json.dumps({"date": str(dt.date.today()), "items": items, "skills": skills, "workbuddy": wb}, ensure_ascii=False) + "\n")
         print(f"\n已追加到 {label(STATE)}")
 
 

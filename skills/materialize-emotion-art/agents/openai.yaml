@@ -1,0 +1,4 @@
+interface:
+  display_name: "情绪具象化艺术导演"
+  short_description: "从诗句、情绪、共同记忆与视觉意象发展高完成度数字艺术作品"
+  default_prompt: "使用 $materialize-emotion-art，把情绪、诗句、共同记忆或视觉意象发展成高完成度数字艺术作品。"

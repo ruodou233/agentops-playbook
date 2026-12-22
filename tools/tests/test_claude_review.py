@@ -25,7 +25,6 @@ def load_module():
     return mod
 
 
-@unittest.skipUnless(SCRIPT.is_file(), "本机专用 bin/claude-review 未随公开仓提供")
 class GatewayTests(unittest.TestCase):
     def setUp(self) -> None:
         self.mod = load_module()

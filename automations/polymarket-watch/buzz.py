@@ -24,8 +24,7 @@ from pathlib import Path
 
 DATA_ROOT = Path(os.environ.get(
     "BUZZ_DATA_ROOT",
-    os.path.expanduser("~/Library/Application Support/AgentOpsRuntime/repo/"
-                       "automations/state/polymarket-watch-data"),
+    Path(__file__).resolve().parents[1] / "state/polymarket-watch-data",
 ))
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/120.0 Safari/537.36")
@@ -170,8 +169,11 @@ def collect():
     jobs = [("hn", fetch_hn), ("github", fetch_github),
             ("hf:models", lambda: fetch_hf("models")), ("hf:spaces", lambda: fetch_hf("spaces")),
             ("v2ex", fetch_v2ex)]
-    jobs += [(f"reddit:{g}", lambda g=g, s=s: fetch_reddit(g, s)) for g, s in REDDIT_GROUPS.items()]
+    if os.environ.get("REDDIT_RSS_APPROVED") == "1":
+        jobs += [(f"reddit:{g}", lambda g=g, s=s: fetch_reddit(g, s)) for g, s in REDDIT_GROUPS.items()]
     items, sources = [], {}
+    if os.environ.get("REDDIT_RSS_APPROVED") != "1":
+        sources.update({f"reddit:{g}": {"success": False, "error": "未确认自动访问授权，按主题补查"} for g in REDDIT_GROUPS})
     for name, fn in jobs:
         try:
             got = fn()
@@ -184,20 +186,28 @@ def collect():
     return items, sources
 
 
-def find_baseline(data_dir):
-    """取早于本次运行日期的最近一份 buzz-all.json。"""
-    run_date = data_dir.parent.name
-    for date_dir in sorted((d for d in DATA_ROOT.iterdir() if d.is_dir()), reverse=True):
-        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date_dir.name) or date_dir.name >= run_date:
+def find_baseline(data_dir, sources):
+    """缺失榜单回溯到该源上次有数据的完整采集。"""
+    pending = {k for k, v in sources.items() if v.get("success") and v.get("count")}
+    dates, baseline = {}, {}
+    for day in sorted(DATA_ROOT.iterdir(), reverse=True):
+        if not pending:
+            break
+        if not day.is_dir() or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day.name) or day.name >= data_dir.parent.name:
             continue
-        for run_dir in sorted(date_dir.iterdir(), reverse=True):
-            f = run_dir / "buzz-all.json"
-            if f.is_file():
-                try:
-                    return date_dir.name, {i["key"]: i for i in json.loads(f.read_text())}
-                except Exception:
-                    continue
-    return None, {}
+        for run in sorted(day.iterdir(), reverse=True):
+            try:
+                rows = json.loads((run/"buzz-all.json").read_text())
+                meta = json.loads((run/"buzz-meta.json").read_text())["sources"]
+                for src in sorted(pending):
+                    group = [i for i in rows if i["source"] == src]
+                    if group and meta[src]["success"] and len(group) == meta[src]["count"]:
+                        baseline.update({i["key"]: i for i in group})
+                        dates[src] = day.name
+                        pending.remove(src)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    return dates, baseline
 
 
 def annotate(items, baseline):
@@ -206,7 +216,9 @@ def annotate(items, baseline):
         by_url.setdefault(norm_url(it["url"]), set()).add(it["source"].split(":")[0])
     for it in items:
         old = baseline.get(it["key"])
-        it["new"] = bool(baseline) and old is None
+        if old and old["source"] != it["source"]:
+            old = None
+        it["new"] = old is None and any(b["source"] == it["source"] for b in baseline.values())
         it["prev_rank"] = old["rank"] if old else None
         it["rank_up"] = old["rank"] - it["rank"] if old else None
         if old and "points" in it["metrics"]:
@@ -245,14 +257,15 @@ def main():
     data_dir = validate_data_dir(args.data_dir)
 
     items, sources = collect()
-    baseline_date, baseline = find_baseline(data_dir)
+    dates, baseline = find_baseline(data_dir, sources)
+    baseline_date = max(dates.values(), default=None)
     items = annotate(items, baseline)
     candidates = pick_candidates(items)
 
     (data_dir / "buzz-all.json").write_text(json.dumps(items, ensure_ascii=False, indent=1))
     (data_dir / "buzz-candidates.json").write_text(json.dumps(candidates, ensure_ascii=False, indent=1))
     meta = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "baseline_date": baseline_date, "sources": sources,
+            "baseline_date": baseline_date, "baseline_by_source": dates, "sources": sources,
             "item_count": len(items), "candidate_count": len(candidates)}
     (data_dir / "buzz-meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
 

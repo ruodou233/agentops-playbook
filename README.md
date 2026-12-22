@@ -1,10 +1,21 @@
-# AgentOps Playbook
+# AgentOps Playbook · 个人 Agent 工作台
 
-把一台 Mac 变成能干活的 Agent 工作台，用到的做法、流水线和小工具。
+让多个 AI 助手共用工作偏好、彼此派工、独立审查方案，并从日常任务里找出值得改进的地方。这里维护工作台的通用实现，独立技能通过 Git 子模块锁定版本。个人账号、聊天记录、联系人、定时任务和机器配置留在本机。
 
-这份仓库是从作者自己那套私有 Agent 工作台里挑出来的可公开部分：**只留方法、脚本和踩坑结论**，个人路径、账号、设备信息和内部项目细节都已替换成占位符。想照抄的话，把 `you`、`<占位>` 换成你自己的即可。
+## 在 Mac 上试用
 
-共享偏好、升级审计原则和每日审计合同沿用作者本机正文，个人收件标识已替换为占位符。文中的“我”和“本机”指作者环境。示例里的授权不会转移到你的设备。\n\n第一次用，先挑一条[共用偏好](agent-memory.example.md)，再按[接入指南](references/getting-started.md)验证新对话能否读到它。已有配置可以手动合并。
+需要 Git、Python 3.10 或更高版本。下面的检查仅运行本地测试。已有同名目录时请另选空目录，不要覆盖原有工作台。
+
+```bash
+git clone --recurse-submodules https://github.com/ruodou233/agentops-playbook.git ~/Documents/AgentOps
+cd ~/Documents/AgentOps
+python3 -B -m unittest discover -s tools/tests
+python3 -B -m unittest discover -s automations/tests
+```
+
+想先试一条规则，可以从[接入指南](references/getting-started.md)开始。把[共用偏好示例](agent-memory.example.md)中适合自己的内容写到本地 `agent-memory.md`，再按需运行 `bash setup-symlinks.sh`。脚本会接入已安装客户端，遇到已有的其他文件或链接会保留并报告。示例里的权限只描述作者的环境。
+
+[技能入口](skills/README.md) · [本机配置和依赖](references/local-setup.md) · [日审流程](automations/audit-pipeline.md) · [会审配置](references/cross-review-ops.md)
 
 ## 里面有什么
 
@@ -16,7 +27,7 @@ Agent 的记忆文件（偏好、约定）和 skill 会越写越臃肿，还会�
 
 | 内容 | 说明 |
 |---|---|
-| `audit-pipeline.md` | 本机日审合同。作者环境的 audit_runner.py、audit_material.py 和通知设置未随示例分发。可参考下方扫描器自行接入 |
+| `audit-pipeline.md` | 日审规则。配套 audit_runner.py 管理进度，audit_material.py 准备材料，check_delivery.py 检查交付记录 |
 | `distill-scan.py` | 把 Codex / Claude Code 的会话记录按时间窗口导出成可读文本，供审计和复盘用；带测试 |
 | `polymarket-watch/` | 每日资讯简报的完整采集套件：Polymarket 盘口、App Store 六榜、HN / Reddit / GitHub / HF / V2EX 社区热度、MOD 平台热门，全部免 key，带 fixture 测试与两阶段提交 |
 
@@ -48,7 +59,7 @@ Agent 的记忆文件（偏好、约定）和 skill 会越写越臃肿，还会�
 
 ## 相关仓库
 
-每个 skill 单独一个仓，用 `npx skills` 一条命令装：
+独立发布的技能与相关资料可以按需选用。
 
 - 目录页：[agentops-skills](https://github.com/ruodou233/agentops-skills)
 - 会审：[cross-review](https://github.com/ruodou233/cross-review)
@@ -58,4 +69,4 @@ Agent 的记忆文件（偏好、约定）和 skill 会越写越臃肿，还会�
 
 ## 说明
 
-这是私人经验的整理，不是通用框架。照着用时按自己的机器改路径、账号和 ID；涉及的平台接口随时可能变，脚本失效会如实报错，不会假装成功。
+启用真实任务前，按自己的机器核对路径、账号、服务费用和对外发送权限。

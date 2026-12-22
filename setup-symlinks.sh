@@ -6,15 +6,13 @@
 #   - 各平台 skill 目录不存副本，只放指向 AgentOps/skills/<name> 的软链，免得各侧副本各自漂移。
 #   - 公开的 skill 在 AgentOps 里是公开仓 submodule（清单见 .gitmodules）；写作入口 ~/Documents/<name>
 #     是指向 submodule 的软链，在 main 上改，改完推回公开仓再推进 AgentOps 指针，否则推进指针时丢失。
-#     发布前扫描见 skills/prepare-skill-release。
+#     发布前核对变更和待推送历史，私有资料留在本机。
 #   - 内容以本机实际使用体验为准，公开仓只是分发渠道：README 等宣传性改动不反向约束运行版本，
 #     两边分叉时 SKILL.md 与 references 按本机体验裁决。
-#   - 没公开的 skill（cross-review 本机适配层、daily-audit、overnight-task、prepare-skill-release、
-#     code-animation、account-signup、gpt-image-api、materialize-emotion-art）直接放在 AgentOps 里；平台内置 skill（docx/xlsx/pptx/pdf/skill-creator 等）不在这里维护。
+#   - 私有 skill 可直接放在 AgentOps 里，平台内置 skill 不在这里维护。
 #   - skill 和薄入口里引用 AgentOps 文件时写相对根目录的路径（如「见 upgrade-audit.md」），不写死绝对路径；
 #     automations 合同和 launchd 用的绝对路径不受此限。
 #   - 本脚本先初始化 submodule 再建链接，链接路径不变。
-#   - WorkBuddy 不在本脚本里：~/.workbuddy/skills/zhangfen-daily、mac-game-library-advisor 是手工建的软链，指向同一个 submodule。
 #   - workbuddy-prompt-slim 的本机配置在 tools/workbuddy-slim-profile/，skill 目录下的 profile 是指向它的软链。
 #
 # 在你自己的电脑终端运行：
@@ -26,24 +24,36 @@ set -euo pipefail
 
 [ "$#" -eq 0 ] || { echo "用法: $0" >&2; exit 2; }
 
-SRC="$HOME/Documents/AgentOps/skills"
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+SRC="$ROOT/skills"
 
 # A 类 skill 是公开仓 submodule：新 clone 未初始化时先补齐（失败不中断，逐 skill 的 SKILL.md 检查兜底）
 # 只初始化还没初始化的（status 以 - 开头）；已初始化的不动，免得把本地领先的提交检出走
-for p in $(git -C "$HOME/Documents/AgentOps" submodule status | awk '/^-/ {print $2}'); do
-  git -C "$HOME/Documents/AgentOps" submodule update --init --recursive -- "$p" || echo "⚠ $p 初始化失败，将被跳过"
+for p in $(git -C "$ROOT" submodule status | awk '/^-/ {print $2}'); do
+  git -C "$ROOT" submodule update --init --recursive -- "$p" || echo "⚠ $p 初始化失败，将被跳过"
 done
 # submodule update 检出的是游离 HEAD，在上面直接提交会悬空；没挂在分支上的切到 main。
 # 只在 main 不存在或能快进到当前提交时切：本地 main 上若有没推送的提交，重置会让它们从分支上消失
-git -C "$HOME/Documents/AgentOps" submodule foreach -q '
+git -C "$ROOT" submodule foreach -q '
   git symbolic-ref -q HEAD >/dev/null && exit 0
   if ! git rev-parse -q --verify main >/dev/null || git merge-base --is-ancestor main HEAD; then
     git checkout -q -B main
   else
     echo "⚠ $name：本地 main 有当前提交之外的提交，未切换，请手动处理"
   fi'
-# Codex 的全局指令直接软链到 agent-memory.md：子代理和 codex exec 也读到正文，不靠「先去读某文件」的指针
-[ -d "$HOME/.codex" ] && ln -sfn "$HOME/Documents/AgentOps/agent-memory.md" "$HOME/.codex/AGENTS.md"
+# Codex、Gemini 和 Antigravity 共用全局规则。已有普通文件和其他链接保留。
+memory="$ROOT/agent-memory.md"
+for platform in "$HOME/.codex" "$HOME/.gemini"; do
+  [ -d "$platform" ] && [ -f "$memory" ] || continue
+  entry="$platform/AGENTS.md"
+  if [ -L "$entry" ] && [ "$(readlink "$entry")" = "$memory" ]; then
+    continue
+  elif [ -e "$entry" ] || [ -L "$entry" ]; then
+    echo "⚠ 冲突 $entry 已存在，未修改"
+  else
+    ln -s "$memory" "$entry"
+  fi
+done
 
 # Codex 纳入管理的自有 skill（官方 skill 如 docx/xlsx/pdf/pptx/schedule 不碰）
 CODEX_SKILLS=(
@@ -54,9 +64,7 @@ CODEX_SKILLS=(
   de-ai-taste
   connect-computers
   cross-review
-  prepare-skill-release
   smart-buyer
-  code-animation
   workbuddy-prompt-slim
   account-signup
   gpt-image-api
@@ -67,12 +75,10 @@ CODEX_SKILLS=(
 )
 
 # Claude 只链常用项：skill 描述每个对话常驻上下文，低频项走 Codex 或按需读 SKILL.md。
-# code-animation 补的是前端审美，Opus 5.5 及以上不需要，只给 Codex 侧用。
 CLAUDE_SKILLS=(
   cross-review
   de-ai-taste
   smart-buyer
-  prepare-skill-release
   jiaojie
   agent-call
   work-to-skill
@@ -84,6 +90,10 @@ LINK_TARGETS=()
 [ -d "$HOME/.codex" ] && LINK_TARGETS+=("$HOME/.agents/skills")
 [ -d "$HOME/.claude" ] && LINK_TARGETS+=("$HOME/.claude/skills")
 
+if [ -f "$SRC/prepare-skill-release/SKILL.md" ]; then
+  CODEX_SKILLS+=(prepare-skill-release)
+  CLAUDE_SKILLS+=(prepare-skill-release)
+fi
 linked=0; skipped=0; conflicts=0
 
 echo "源目录: $SRC"

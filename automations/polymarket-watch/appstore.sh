@@ -15,7 +15,7 @@ PYTHON3="/Library/Developer/CommandLineTools/usr/bin/python3"
 [ -x "$PYTHON3" ] || PYTHON3="$(command -v python3)" || { echo "缺少 python3" >&2; exit 1; }
 
 # DATA_DIR 必须位于本任务数据根目录下（防 allowlist 前缀权限被用于任意目录写入）
-DATA_ROOT="${APPSTORE_DATA_ROOT:-$HOME/Library/Application Support/AgentOpsRuntime/repo/automations/state/polymarket-watch-data}"
+DATA_ROOT="${APPSTORE_DATA_ROOT:-$HOME/Documents/AgentOps/automations/state/polymarket-watch-data}"
 # 两侧都做 symlink 归一化（macOS /var → /private/var），否则前缀比较误拒
 if ROOT_REAL="$(cd "$DATA_ROOT" 2>/dev/null && pwd -P)"; then DATA_ROOT="$ROOT_REAL"; fi
 REAL_DATA_DIR="$(cd "$DATA_DIR" 2>/dev/null && pwd -P)" || { echo "DATA_DIR 不存在: $DATA_DIR" >&2; exit 1; }
@@ -24,7 +24,7 @@ case "$REAL_DATA_DIR" in
   *) echo "DATA_DIR 必须位于 $DATA_ROOT 下: $REAL_DATA_DIR" >&2; exit 1 ;;
 esac
 
-SNAPSHOT="${APPSTORE_SNAPSHOT:-$HOME/Library/Application Support/AgentOpsRuntime/repo/automations/state/appstore-snapshot.json}"
+SNAPSHOT="${APPSTORE_SNAPSHOT:-$HOME/Documents/AgentOps/automations/state/appstore-snapshot.json}"
 
 if [ "$MODE" = "commit" ]; then
   "$PYTHON3" - "$REAL_DATA_DIR" "$SNAPSHOT" <<'PY'

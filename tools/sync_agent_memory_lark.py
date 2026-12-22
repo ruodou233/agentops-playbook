@@ -18,7 +18,7 @@ import tempfile
 from datetime import datetime, timezone
 
 
-REPO = Path.home() / "Library/Application Support/AgentOpsRuntime/repo"
+REPO = Path(__file__).resolve().parents[1]
 STATE_DIR = Path.home() / ".local/state/agentops"
 STATE_FILE = STATE_DIR / "lark-agent-memory-sync.json"
 LOCK_FILE = STATE_DIR / "lark-agent-memory-sync.lock"
@@ -26,7 +26,10 @@ LOG_FILE = Path.home() / "Library/Logs/AgentOps/lark-agent-memory-sync.log"
 # GitHub 间歇连不上时这一轮失败、下一轮就好；连续失败超过这么久才记日志和 stderr
 FAIL_QUIET_SECONDS = 3600
 FAIL_FILE = STATE_DIR / "lark-agent-memory-sync.failing"
-DOC_URL = "https://my.feishu.cn/docx/<doc-id>"
+DOC_URL_FILE = Path.home() / ".config/agentops/lark-agent-memory-url"
+DOC_URL = os.environ.get("AGENTOPS_LARK_DOC_URL", "").strip()
+if not DOC_URL and DOC_URL_FILE.is_file():
+    DOC_URL = DOC_URL_FILE.read_text().strip()
 
 
 class SyncError(RuntimeError):
@@ -140,6 +143,8 @@ def remote_source() -> tuple[str, str, str]:
 
 
 def sync() -> int:
+    if not DOC_URL:
+        raise SystemExit(f"请设置 AGENTOPS_LARK_DOC_URL 或将飞书文档 URL 写入 {DOC_URL_FILE}")
     STATE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(STATE_DIR, 0o700)
     lock_fd = os.open(LOCK_FILE, os.O_CREAT | os.O_RDWR, 0o600)
@@ -154,11 +159,11 @@ def sync() -> int:
         commit, blob, content = remote_source()
         doc_id, current_revision = fetch_doc()
 
-        if (state.get("blob_oid") == blob and state.get("phase") == "complete"
+        if (state.get("document_id") == doc_id and state.get("blob_oid") == blob and state.get("phase") == "complete"
                 and state.get("revision_id") == current_revision):
             return 0
 
-        if not (state.get("blob_oid") == blob and state.get("phase") == "doc_synced"
+        if not (state.get("document_id") == doc_id and state.get("blob_oid") == blob and state.get("phase") == "doc_synced"
                 and state.get("revision_id") == current_revision):
             result = json_run([
                 "lark-cli", "docs", "+update", "--as", "user", "--doc", DOC_URL,

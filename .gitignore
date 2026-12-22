@@ -1,3 +1,13 @@
 .DS_Store
 state/
 /cross-review/archive/
+/agent-memory.md
+/audit-reports/
+/reports/
+/cross-review/work/
+/skills/account-signup/profile.json
+/.secrets/
+/.env
+*.local.json
+__pycache__/
+*.pyc

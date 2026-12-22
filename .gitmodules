@@ -1,0 +1,39 @@
+[submodule "skills/de-ai-taste"]
+	path = skills/de-ai-taste
+	url = https://github.com/ruodou233/de-ai-taste.git
+[submodule "skills/domain-explorer"]
+	path = skills/domain-explorer
+	url = https://github.com/ruodou233/domain-explorer.git
+[submodule "skills/free-token-eggs"]
+	path = skills/free-token-eggs
+	url = https://github.com/ruodou233/free-token-eggs.git
+[submodule "skills/improve-product-plan"]
+	path = skills/improve-product-plan
+	url = https://github.com/ruodou233/improve-product-plan.git
+[submodule "skills/connect-computers"]
+	path = skills/connect-computers
+	url = https://github.com/ruodou233/connect-computers.git
+[submodule "skills/audio-transcribe"]
+	path = skills/audio-transcribe
+	url = https://github.com/ruodou233/audio-transcribe.git
+[submodule "skills/smart-buyer"]
+	path = skills/smart-buyer
+	url = https://github.com/ruodou233/smart-buyer.git
+[submodule "skills/codex-reset-watch"]
+	path = skills/codex-reset-watch
+	url = https://github.com/ruodou233/codex-reset-watch.git
+[submodule "skills/mac-game-library-advisor"]
+	path = skills/mac-game-library-advisor
+	url = https://github.com/ruodou233/mac-game-library-advisor.git
+[submodule "skills/workbuddy-prompt-slim"]
+	path = skills/workbuddy-prompt-slim
+	url = https://github.com/ruodou233/workbuddy-prompt-slim.git
+[submodule "skills/zhangfen-daily"]
+	path = skills/zhangfen-daily
+	url = https://github.com/ruodou233/zhangfen-daily.git
+[submodule "skills/jiaojie"]
+	path = skills/jiaojie
+	url = https://github.com/ruodou233/handoff.git
+[submodule "skills/work-to-skill"]
+	path = skills/work-to-skill
+	url = https://github.com/ruodou233/work-to-skill.git
