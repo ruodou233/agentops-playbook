@@ -16,3 +16,17 @@
 修改通用实现直接在此仓进行。子模块内的改动先在各自仓发布，再更新这里记录的提交号。个人工作台只引入已核对的版本。安装不会自动创建定时任务或发送消息。
 
 定时工作示例见[日报交接](../automations/daily-handoff.md)、[涨粉观察](../automations/zhangfen-observation.md)和[前端筛选](../automations/frontend-selection.md)。按需为各客户端设置路径、时间与额度。审计时引用的排除记录与待决清单由使用者自行建立，首次运行可留空。
+
+## 单向部署到另一份本机工作目录
+
+直接在公开仓使用时只需通过 Git 更新。若需要在另一份已有的私有工作目录保留定制，使用 `tools/sync_playbook.py`。它只读公开仓 Git 对象，不回写或推送。公开仓默认在 `~/Documents/agentops-playbook`，可用 `AGENTOPS_PLAYBOOK` 指向其他检出。
+
+首次接入时将脚本放在目标目录的 `tools/` 下，在目标根目录创建私有的 `playbook.lock.json`。用 `git ls-tree -r HEAD` 核对版本和路径，把所有受控路径各归一类。
+
+- `revision` 是已安装的完整提交号。首次安装先按这个提交准备目标文件。
+- `files` 是通用文件的路径数组。修改在公开仓完成，本机内容不同则停止。
+- `private_overlays` 是有本机差异的文档路径数组。更新时用旧公开版、本机文件和新公开版做三方合并，冲突时保留原状。
+- `modules` 是子模块路径数组，需先核对并切换到指定版本。仅供分发的文件放入 `standalone` 数组。
+- `rename` 是从源路径到目标相对路径的映射，默认用空对象。若本机用 `tools/review.py` 启动专用适配器，将公开 `tools/review_runtime.py` 映射为它，并将公开 `tools/review.py` 映射为 `tools/review_core.py`。
+
+在私有目录运行 `python3 tools/sync_playbook.py` 核对。升级前用 `--revision 完整提交号` 预览，再加 `--write` 安装。若公开文件集合变化，先核对增删、配置和路径，再为新版本重建清单。还原旧版本采用同样流程。脚本不处理远端推送、客户端授权或自动启用定时任务。

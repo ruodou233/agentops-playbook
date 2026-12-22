@@ -281,10 +281,6 @@ class Runner(unittest.TestCase):
         self.assertIsNone(a.credits(None, m.MODEL))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FirstLaunch(unittest.TestCase):
     def test_fresh_progress_is_explicit_and_never_overwritten(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(a, "HERE", Path(tmp)), patch.object(a, "ROOT", Path(tmp)), contextlib.redirect_stdout(io.StringIO()):
@@ -299,3 +295,7 @@ class FirstLaunch(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     a.main()
                 self.assertEqual(marks.read_text(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()
