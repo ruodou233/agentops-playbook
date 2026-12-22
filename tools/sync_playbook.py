@@ -57,6 +57,14 @@ def replace(path, data, mode):
     os.replace(tmp.name, path)
 
 
+def module_error(path, expected):
+    if not (path / ".git").exists() or git("rev-parse", "HEAD", cwd=path).decode().strip() != expected:
+        return "子模块版本不符"
+    if git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none", cwd=path):
+        return "子模块有未提交或未跟踪的改动，保留现场"
+    return ""
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--revision", help="待安装的公开提交，默认检查锁定版本")
@@ -75,8 +83,9 @@ def main():
     changes = {}
     errors = []
     for name in lock["modules"]:
-        if not (ROOT / name / ".git").exists() or after[name][0] != "160000" or git("rev-parse", "HEAD", cwd=ROOT / name).decode().strip() != after[name][1]:
-            errors.append(name + " 子模块版本不符")
+        problem = module_error(ROOT / name, after[name][1]) if after[name][0] == "160000" else "类型异常"
+        if problem:
+            errors.append(name + " " + problem)
     for name in lock["files"] + lock["private_overlays"]:
         dest = lock["rename"].get(name, name)
         path = ROOT / dest

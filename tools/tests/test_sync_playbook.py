@@ -82,3 +82,12 @@ class Deployment(unittest.TestCase):
             self.install(self.new)
         self.assertEqual((self.root/'common').read_text(),'first')
         self.assertTrue((self.root/'custom').read_text().startswith('first'))
+
+    def test_module_drift_including_untracked(self):
+        self.assertFalse(sync.module_error(self.pub, self.new))
+        self.assertTrue(sync.module_error(self.pub, self.old))
+        (self.pub/'extra').write_text('new')
+        self.assertIn('未跟踪', sync.module_error(self.pub, self.new))
+        (self.pub/'extra').unlink()
+        (self.pub/'common').write_text('edit')
+        self.assertIn('未提交', sync.module_error(self.pub, self.new))
