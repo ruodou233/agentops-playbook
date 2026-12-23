@@ -21,6 +21,75 @@ def receipt(batch):
     }
 
 
+class OutputChecks(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.day = '2026-12-23'
+        self.run = self.base / self.day / 'run-043000'
+        self.run.mkdir(parents=True)
+
+    def test_silent_failures(self):
+        data = {'date': self.day, 'opts': {'platforms': ['missing', 'channels', 'xhs']},
+                'platforms': [
+                    {'name': 'channels', 'status': 'ok', 'entries': [{'error': 'login'}] * 30},
+                    {'name': 'xhs', 'status': 'failed'},
+                    {'name': 'normal', 'status': 'ok', 'entries': [{'works': [1]}]}]}
+        (self.run.parent / 'data.json').write_text(json.dumps(data))
+        text = a.audit_outputs.rank_checks(self.base, self.day)
+        self.assertIn('0/30', text)
+        self.assertIn('缺榜 missing', text)
+        self.assertIn('xhs 失败', text)
+        self.assertNotIn('normal', text)
+
+    def test_missing_board_despite_equal_total(self):
+        for day, groups in [('2026-12-21', ['教育', '科技']), (self.day, ['科技', '科技'])]:
+            folder = self.base / day
+            folder.mkdir(exist_ok=True)
+            rows = [{'name': 'x', 'status': 'ok', 'category': g, 'entries': [{'works': [1]}]}
+                    for g in groups]
+            (folder / 'data.json').write_text(json.dumps({'date': day, 'platforms': rows}))
+        text = a.audit_outputs.rank_checks(self.base, self.day)
+        self.assertIn('教育', text)
+        self.assertNotIn('未见异常', text)
+
+    def test_source_disappeared(self):
+        for day, names in [('2026-12-21', ['a', 'vanished']), (self.day, ['a'])]:
+            folder = self.base / day / 'run-043000'
+            folder.mkdir(parents=True, exist_ok=True)
+            rows = [{'name': name, 'ok': True, 'count': 4} for name in names]
+            (folder / 'scan-meta.json').write_text(json.dumps({'date': day, 'sources': rows}))
+        notes = ' '.join(a.audit_outputs.source_checks(self.run.parent, self.day))
+        self.assertIn('当期未见 1 vanished', notes)
+
+    def test_missing_and_stale(self):
+        (self.run / 'scan-meta.json').write_text('invalid')
+        (self.run / 'buzz-meta.json').write_text(json.dumps(
+            {'generated_at': '2026-12-21T20:00:00Z', 'sources': {'ok': {'success': True}}}))
+        notes = ' '.join(a.audit_outputs.inspect_outputs(self.day, self.base, self.base))
+        for text in ('涨粉 data.json 缺失', 'scan-meta.json 数据', 'buzz-meta.json 数据', 'mod-meta.json 缺'):
+            self.assertIn(text, notes)
+
+    def test_latest_per_source(self):
+        (self.run / 'scan-meta.json').write_text('invalid')
+        noon = self.run.parent / 'run-121500-noon'
+        noon.mkdir()
+        (noon / 'scan-meta.json').write_text(json.dumps(
+            {'date': self.day, 'sources': [{'name': 'ok', 'ok': True, 'count': 1}]}))
+        (self.run / 'buzz-meta.json').write_text(json.dumps(
+            {'generated_at': '2026-12-22T20:00:00Z', 'sources': {'empty': {'success': True, 'count': 0}}}))
+        (self.run / 'mod-meta.json').write_text(json.dumps(
+            {'observed_at': self.day, 'sources': {'steam': {'success': True, 'games_queried': 3, 'games_succeeded': 1}}}))
+        (self.run / 'appstore-changes.json').write_text(json.dumps(
+            {'generated_at': self.day, 'sources': {'cn': 'ok', 'us': 'failed'}}))
+        notes = ' '.join(a.audit_outputs.source_checks(self.run.parent, self.day))
+        self.assertIn('scan-meta.json 缺近七日来源基线', notes)
+        self.assertNotIn('scan-meta.json 数据', notes)
+        for text in ('empty', 'steam', 'us'):
+            self.assertIn(text, notes)
+
+
 class Runner(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

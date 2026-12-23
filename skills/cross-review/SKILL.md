@@ -11,7 +11,7 @@ description: 用户要求内审、跨审或重要方案需要会审时使用。�
 
 两种方式由同一工具组装提示、接收原文并归档。内审由当前入口用原生独立会话收发，按主审选定的模型执行。跨审由现有接口收发。只把获准的相同材料交给各路，只有调研位可检索。
 
-审查只用显式送审的材料。`--request` 放用户原话和改口，`--material` 放相关计划、完整方案与验收标准。涉及派工时写明分工、模型和档位。涉及派工或效果验证时，把同目录 `dispatch.md` 作为 `--simplification-questions` 传入，另有问题时合并。
+按通用协议「送审材料」组装。`--request` 放原话及必要上下文，`--material` 放其余材料。只传显式获准的内容。
 
 ```bash
 python3 tools/review_runtime.py run --mode cross --phase pre --role all \

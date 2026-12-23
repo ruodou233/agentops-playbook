@@ -42,6 +42,15 @@ class OutboundScan(unittest.TestCase):
 
 
 class PromptAssembly(unittest.TestCase):
+    def test_default_simplification(self):
+        request = "用户：选第二个。助手此前方案二：保留现有任务。"
+        goal = review.select_goal("pre", "simplification")
+        prompt = review.build_prompt(goal, request, "定稿", "", ("优化", "调研"))
+        for text in ("优雅", "复用", "Token", "代价", "量化估算要有依据", "模型档位"):
+            self.assertIn(text, prompt)
+        self.assertEqual(prompt.count(request), 1)
+        self.assertNotIn(goal, review.select_goal("post", "simplification"))
+
     def test_contains_all_parts(self):
         p = review.build_prompt(review.ROLE_GOALS["optimization"], "需求X", "内容Y", "")
         for expect in ("需求X", "内容Y"):

@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
+import audit_outputs
 import audit_material as material
 
 SCAN = runpy.run_path(str(HERE / "distill-scan.py"))
@@ -204,6 +205,7 @@ def cost(state, thread):
 
 def checks(day, folder):
     results = []
+    results.extend(audit_outputs.inspect_outputs(day, Path.home(), HERE / 'state/polymarket-watch-data'))
     weekly = dt.date.fromisoformat(day).weekday() == 0
     commands = [
         ("lint", ["/usr/bin/python3", "tools/doc-lint.py", "--save"] + (["--weekly"] if weekly else []))
