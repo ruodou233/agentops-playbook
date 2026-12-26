@@ -48,6 +48,7 @@ class PromptAssembly(unittest.TestCase):
         prompt = review.build_prompt(goal, request, "定稿", "", ("优化", "调研"))
         for text in ("优雅", "复用", "Token", "代价", "量化估算要有依据", "模型档位"):
             self.assertIn(text, prompt)
+        self.assertEqual(prompt.count("找出并建议删除过度防御、重复约束、无实际作用的免责声明，以及把本可自行承担的判断和工作推给用户的话术。"), 1)
         self.assertEqual(prompt.count(request), 1)
         self.assertNotIn(goal, review.select_goal("post", "simplification"))
 

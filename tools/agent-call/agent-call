@@ -617,7 +617,7 @@ def exec_dsh_session(spec: dict, task: str) -> dict:
             kinds = "、".join(st.get("pendingInput") or []) or "输入"
             qs = next((r["questions"] for r in dsh_session_rows(host) if r["id"] == sid), [])
             detail = f"\n{json.dumps(qs, ensure_ascii=False)[:600]}" if qs else ""
-            raise Fail(f"会话 {sid} 在等用户（{kinds}），agent-call 不代答；请用户在桌面版里处理。{detail}"
+            raise Fail(f"会话 {sid} 等待输入（{kinds}）。{detail}"
                        + (f"\n它到这里为止的答复：{mine['reply']}" if mine["reply"] else ""), code=3)
         if w.get("reason") == "idle" and not st.get("running") and not st.get("queue"):
             if mine["seen"]:   # 空闲但自己那一轮没有 turn/end：只可能是被中断，回复有就交回
