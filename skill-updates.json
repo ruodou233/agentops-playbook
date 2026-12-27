@@ -1,0 +1,38 @@
+{
+  "account-signup": {
+    "summary": "只在有新版时简述变化，问你要不要更新。",
+    "version": "v2026.12.28.3"
+  },
+  "agent-call": {
+    "summary": "只在有新版时简述变化，问你要不要更新。",
+    "version": "v2026.12.28.3"
+  },
+  "cross-review": {
+    "summary": "只在有新版时简述变化，问你要不要更新。",
+    "version": "v2026.12.28.3"
+  },
+  "daily-audit": {
+    "summary": "只在有新版时简述变化，问你要不要更新。",
+    "version": "v2026.12.28.3"
+  },
+  "daily-intelligence": {
+    "summary": "只在有新版时简述变化，问你要不要更新。",
+    "version": "v2026.12.28.3"
+  },
+  "gpt-image-api": {
+    "summary": "只在有新版时简述变化，问你要不要更新。",
+    "version": "v2026.12.28.3"
+  },
+  "materialize-emotion-art": {
+    "summary": "只在有新版时简述变化，问你要不要更新。",
+    "version": "v2026.12.28.3"
+  },
+  "overnight-task": {
+    "summary": "只在有新版时简述变化，问你要不要更新。",
+    "version": "v2026.12.28.3"
+  },
+  "web-search": {
+    "summary": "只在有新版时简述变化，问你要不要更新。",
+    "version": "v2026.12.28.3"
+  }
+}
