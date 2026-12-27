@@ -1,11 +1,11 @@
 {
-  "account-signup": "v2026.12.28.1",
-  "agent-call": "v2026.12.28.1",
-  "cross-review": "v2026.12.28.1",
-  "daily-audit": "v2026.12.28.1",
-  "daily-intelligence": "v2026.12.28.1",
-  "gpt-image-api": "v2026.12.28.1",
-  "materialize-emotion-art": "v2026.12.28.1",
-  "overnight-task": "v2026.12.28.1",
-  "web-search": "v2026.12.28.1"
+  "account-signup": "v2026.12.28.2",
+  "agent-call": "v2026.12.28.2",
+  "cross-review": "v2026.12.28.2",
+  "daily-audit": "v2026.12.28.2",
+  "daily-intelligence": "v2026.12.28.2",
+  "gpt-image-api": "v2026.12.28.2",
+  "materialize-emotion-art": "v2026.12.28.2",
+  "overnight-task": "v2026.12.28.2",
+  "web-search": "v2026.12.28.2"
 }

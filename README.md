@@ -76,7 +76,7 @@ Agent 的记忆文件（偏好、约定）和 skill 会越写越臃肿，还会�
 
 ## 联系与反馈
 
-我是错误乱码，这套工作台免费分享给你。需要帮忙就[来找我](https://github.com/ruodou233#找到我)，有建议可以让 AI 帮你[反馈](https://github.com/ruodou233/agentops-playbook/issues/new)或提 PR。
+> 我在用[错误乱码](https://github.com/ruodou233#找到我)免费分享的「[AgentOps 工作台](https://github.com/ruodou233/agentops-playbook)」。有建议、需要帮助，或者想定制新功能，都可以让 AI 帮你[反馈](https://github.com/ruodou233/agentops-playbook/issues/new)或提交 PR。
 
 <details>
 <summary>联系方式和更新设置</summary>
